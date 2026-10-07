@@ -39,6 +39,12 @@
 SMART_EXECUTE_CONFIG_DIR="${SMART_EXECUTE_CONFIG_DIR:-$HOME/.config/smart_execute}"
 SMART_EXECUTE_DIR="$(dirname "${(%):-%x}")"
 
+# --- GUVENLIK KAPISI: yalniz GERCEK terminal (TTY) varsa devam et -------------
+# Ajan/otomasyon kabuklari (TTY'siz `zsh -i -c ...`) interactive GORUNUR ama ZLE
+# satir duzenleyicisi baslatilmadigi icin bindkey/zle cagrilari
+# "can't change option: zle" hatasi basar ve her komutun ciktisini kirletir.
+[[ -t 0 ]] || return 0
+
 # Audit log dosyası
 AUDIT_LOG="$SMART_EXECUTE_CONFIG_DIR/audit.log"
 LOG_FILE="$SMART_EXECUTE_CONFIG_DIR/log.txt"
