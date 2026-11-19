@@ -35,17 +35,17 @@ Smart Execute, çoklu shell desteği olan gelişmiş bir akıllı komut yorumlay
 - **Session Yönetimi:** Oturum zaman aşımı ve güvenlik kontrolleri
 - **Rate Limiting:** API çağrılarını sınırlayarak kötüye kullanımı önler
 - **Audit Loglama:** Detaylı güvenlik ve kullanım logları
-- **API Anahtarı Güvenliği:** Google Gemini ve diğer API anahtarları asla kodun içinde saklanmaz, çevre değişkenlerinden okunur.
+- **API Anahtarı Güvenliği:** API anahtarları kod içinde tutulmaz. Çevre değişkeni (`$GEMINI_API_KEY` vb.) ya da `~/.config/smart_execute/<saglayici>_api_key` (600 izinli) dosyasından okunur; prompt, log ve audit kayıtlarına asla yazılmaz.
 
 ### 🤖 Çoklu LLM Desteği
 
 - **Foolproof JSON Parsing:** LLM'lerden gelen kesik (truncated), eksik veya bozuk JSON yanıtlarını regex tabanlı Perl scripti ile mükemmel şekilde ayrıştırır. "Reasoning" modellerin (örn. qwen3.5:2b) kendi iç düşünme ("thinking") bloklarına gömdüğü JSON nesnelerini bile bulup çıkarır, bu sayede en karmaşık modellerle bile sorunsuz çalışır.
 - **Google Gemini (Yeni!):** Google One Pro aboneliği ile **Gemini 3.1 Pro Preview** desteği. En güçlü "Complex" provider.
-- **Ollama:** Yerel, ücretsiz LLM desteği (Local ve Remote/Network desteği). Özel Reasoning modelleri (`qwen3.5:2b` vb.) için geliştirilmiş uyumluluk.
-- **OpenAI:** GPT-3.5/GPT-4 API entegrasyonu.
-- **Anthropic:** Claude API desteği.
+- **Ollama:** Yerel, ücretsiz LLM desteği. Uzak/LAN Ollama **opsiyoneldir** ve yalnız `OLLAMA_REMOTE_URL` (veya `OLLAMA_REMOTE_HOST`) tanımlıysa fallback zincirine girer — gömülü IP yoktur.
+- **OpenAI:** Chat Completions API (`OPENAI_API_KEY` veya `openai_api_key` dosyası; model `OPENAI_MODEL`).
+- **Anthropic:** Messages API (`ANTHROPIC_API_KEY` veya `anthropic_api_key` dosyası; model `ANTHROPIC_MODEL`).
 - **Akıllı Provider Seçimi:** Sorgu karmaşıklığına göre otomatik provider seçimi. Basit işler için Ollama, karmaşık işler için Gemini kullanılır.
-- **Fallback Mekanizması:** Bir provider başarısız olursa otomatik olarak yerel veya ağdaki Ollama'ya geçiş.
+- **Fallback Mekanizması:** Bir provider başarısız olursa yerel Ollama'ya (ve yapılandırıldıysa uzak Ollama'ya) geçiş; her deneme audit log'a yazılır.
 
 ### ⚡ Performans İyileştirmeleri
 
@@ -55,10 +55,10 @@ Smart Execute, çoklu shell desteği olan gelişmiş bir akıllı komut yorumlay
 
 ### 🔧 Cross-Shell Desteği
 
-- **Zsh:** Tam destek (varsayılan)
-- **Bash:** Uyumlu key binding'ler
-- **Fish:** Özel fonksiyon desteği
-- **Universal Logic:** Shell'den bağımsız çekirdek mantık
+- **Zsh:** Tam destek (varsayılan; ZLE widget'ı yalnız gerçek interaktif terminalde bağlanır)
+- **Bash:** `bind -x` tabanlı key binding — yalnız bash oturumunda kurulur, zsh'ten source edildiğinde devre dışı
+- **Fish:** `aiterm ask` CLI'ı üzerinden köprü (fish fonksiyonları zsh fonksiyonlarını çağıramaz)
+- **TTY'siz ortamlar (ajan/CI):** Dosya yine yüklenir; ZLE/bağlama yapılmaz, `aiterm` CLI'ı tam çalışır
 
 ### 🎯 Kullanıcı Deneyimi
 
@@ -148,11 +148,10 @@ AiTerm/
 ```
 
 ### Gereklilikler
-- Zsh 5.0+ (Bash ve Fish için kısmi destek)
-- curl
-- jq
+- Zsh 5.0+ (shell yüzeyi zsh'tir; bash/fish için CLI köprüsü, bkz. Cross-Shell)
+- curl, jq, perl
 - Ollama (yerel LLM için)
-- **Gemini API Key:** `$GEMINI_API_KEY` çevre değişkeni üzerinden Google One AI Pro desteği.
+- **API anahtarları (opsiyonel):** `$GEMINI_API_KEY` / `$OPENAI_API_KEY` / `$ANTHROPIC_API_KEY` çevre değişkeni veya sihirbazın yazdığı 600 izinli `~/.config/smart_execute/<saglayici>_api_key` dosyası.
 
 ### İlk Yapılandırma
 - İlk çalıştırmada yapılandırma dosyaları otomatik oluşturulur
@@ -204,15 +203,33 @@ aiterm <subcommand> [options] [arguments]
    - `-s, --summary`: Komut çıktısını LLM kullanarak özetler.
    - `-n, --no-strip`: ANSI renk kodlarının temizlenmesini kapatır.
 2. **`aiterm run "npm install"`**: Örnek wrapper kullanımı.
+   - **`aiterm run -- <komut> <arg...>`**: Argümanlar olduğu gibi (eval'siz) çalıştırılır; tırnak/boşluk içeren argümanlar için bunu kullanın.
 3. **`aiterm ask "<prompt>"`** (veya `aiterm "<prompt>"`): Doğal dil ile komut önerisi ister.
 4. **`aiterm explain "<command>"`**: Belirtilen komutun ne işe yaradığını açıklar.
 5. **`aiterm status` / `setup` / `logs` / `audit`**: Yapılandırma ve yönetim araçları.
+   - `status`, `setup`, `logs`, `ask`, `explain` TTY olmayan ortamlarda (ajan, CI, pipe) da çalışır.
 
 #### Akıllı Çıktı Kırpma (Context Saving):
 Eğer bir komutun çıktısı limitleri aşarsa, `aiterm run` çıktıyı ortasından kırpar. Ancak kırpılan kısımda hata (`Error`, `Exception`, `Failed` vb.) olup olmadığını kontrol eder. Eğer hata satırları bulunursa bunları özel bir başlık altında (`⚠️ Omitted Output Error Highlights:`) koruyarak çıktıya ekler. Böylece agent hem çıktının başlangıç/bitiş bağlamını görür hem de hata detayını kaçırmaz.
 
 #### Otomatik Sarma (Auto-Wrap):
-`AITERM_AUTO_WRAP=true` çevre değişkeni tanımlandığında, yüksek çıktı üreten komutlar (`npm`, `cargo`, `pip`, `git`, `make` vb.) otomatik olarak `aiterm run` filtresinden geçirilerek çalıştırılır. `git status`, `pwd`, `ls` gibi doğrudan parse edilmesi gereken bilgi komutları ise bypass listesi ile ham olarak çalıştırılmaya devam edilir.
+`AITERM_AUTO_WRAP=true` çevre değişkeni tanımlandığında, yüksek çıktı üreten komutlar (`npm`, `cargo`, `pip`, `make` vb.) otomatik olarak `aiterm run` filtresinden geçirilerek çalıştırılır. Sarmalanacak araç listesi `AITERM_AUTO_WRAP_COMMANDS` ile değiştirilebilir. **`git` bilinçli olarak hariçtir**: git komutları çıktı ayrıştırması için kullanılır ve alias'landığında `git commit -m "..."` tırnakları bozulur. `git status`, `pwd`, `ls` gibi bilgi komutları da bypass listesiyle ham çalışır.
+
+#### OpenAI uyumlu uçlar (yerel/LAN model sunucusu):
+`OPENAI_BASE_URL` verilirse OpenAI sağlayıcısı bu adrese gider — Ollama'nın `/v1` ucu, LM Studio, llama.cpp server, Azure veya ağdaki başka bir makine olabilir:
+
+```bash
+# Örnek: ağdaki bir makinenin Ollama /v1 ucu (ECE_PC)
+export OPENAI_BASE_URL="http://ece_pc.local:11434/v1"
+export OPENAI_MODEL="gemma4:12b-it-qat"
+export OPENAI_API_KEY=dummy          # Ollama anahtar istemez, boş olmamalı
+export SMART_EXECUTE_CURL_OPTS="--ipv4"   # mDNS IPv6 link-local yavaşlığını atla
+aiterm ask "masaüstündeki txt dosyalarını bul"
+```
+
+- `response_format: json_object` yalnız gerçek `api.openai.com` ucunda varsayılan; uyumlu uçlarda `OPENAI_JSON_MODE=true` ile açıkça istenir.
+- Yapılandırmada seçilen `LLM_PROVIDER` artık **önceliklidir** (eskiden basit sorgular sessizce yerel Ollama'ya düşürülüyordu). Karmaşıklığa göre otomatik seçim için `SMART_EXECUTE_AUTO_PROVIDER=true`.
+- Kurulumu repodan tazelemek için: `./scripts/update_install.sh` (yedek alır, dosyaları kopyalar, `aiterm` CLI'ı doğrular).
 
 ---
 
@@ -234,7 +251,7 @@ Smart Execute, kullanıcıların sistemlerini yanlışlıkla veya kötü niyetli
 
 6. **İndikatörlerin Etkisi:** Kullanıcı, komutun başına özel semboller ekleyerek (örneğin `@` veya `/`), komutun nasıl işlendiğini doğrudan kontrol edebilir. Bu özellik, hem esneklik hem de öngörülebilirlik sağlar.
 
-7. **API Anahtarı Güvenliği:** Google Gemini ve diğer API anahtarları asla kodun içinde saklanmaz. Sadece çevre değişkenleri (`$GEMINI_API_KEY`) üzerinden okunur, bu da projenin GitHub'da güvenle paylaşılmasını sağlar.
+7. **API Anahtarı Güvenliği:** API anahtarları kod içinde saklanmaz. Çevre değişkenleri (`$GEMINI_API_KEY`, `$OPENAI_API_KEY`, `$ANTHROPIC_API_KEY`) veya `~/.config/smart_execute/<saglayici>_api_key` (600) dosyası okunur; yapılandırma dosyasına, prompt'a, log'a ve audit kaydına yazılmaz. Gemini anahtarı URL sorgu dizesinde değil `x-goog-api-key` başlığında gönderilir.
 
 **Önemli Güvenlik Notları:**
 

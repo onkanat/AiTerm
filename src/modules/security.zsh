@@ -21,7 +21,7 @@ _load_security_config() {
 # Gelişmiş audit loglama
 _audit_log() {
     [[ "$ENABLE_AUDIT_LOG" != "true" ]] && return 0
-    
+
     local level="$1"
     local action="$2" 
     local details="$3"
@@ -30,26 +30,33 @@ _audit_log() {
     local pid=$$
     local tty=${TTY:-$(tty 2>/dev/null || echo "unknown")}
     local pwd="$PWD"
-    
+
+    [[ -n "$AUDIT_LOG" ]] || return 0
+    local audit_dir="${AUDIT_LOG:h}"
+    [[ -d "$audit_dir" ]] || mkdir -p "$audit_dir" 2>/dev/null
+    [[ -f "$AUDIT_LOG" ]] || : > "$AUDIT_LOG" 2>/dev/null
+    chmod 600 "$AUDIT_LOG" 2>/dev/null
+
     echo "$timestamp|$level|$user|$pid|$tty|$pwd|$action|$details" >> "$AUDIT_LOG"
 }
 
 # Risk değerlendirmesi
+# NOT: zsh'de `[[ x =~ "desen" ]]` TIRNAKLI desende literal eşleşir; bu yüzden
+# alt dize kontrolleri glob ile, gerçek regex gereken tek yer =~ ile yazılır.
 _assess_risk() {
     local command="$1"
     local risk_score=0
-    
-    # Risk faktörleri
-    [[ "$command" =~ sudo ]] && ((risk_score += 3))
-    [[ "$command" =~ rm.*-r ]] && ((risk_score += 2))
-    [[ "$command" =~ \> ]] && ((risk_score += 1))
-    [[ "$command" =~ chmod.*777 ]] && ((risk_score += 4))
-    [[ "$command" =~ "wget.*sh|curl.*sh" ]] && ((risk_score += 5))
-    [[ "$command" =~ "eval|exec" ]] && ((risk_score += 3))
-    [[ "$command" =~ "&&|\|\|" ]] && ((risk_score += 1))
-    [[ "$command" =~ "\/dev\/sd|\/dev\/nvme" ]] && ((risk_score += 5))
-    [[ "$command" =~ "mkfs|dd" ]] && ((risk_score += 5))
-    
+
+    [[ "$command" == *sudo* ]] && (( risk_score += 3 ))
+    [[ "$command" == *"rm -r"* ]] && (( risk_score += 2 ))
+    [[ "$command" == *">"* ]] && (( risk_score += 1 ))
+    [[ "$command" == *chmod*777* ]] && (( risk_score += 4 ))
+    [[ "$command" =~ '(curl|wget).*\|[[:space:]]*(sh|bash|zsh)' ]] && (( risk_score += 5 ))
+    [[ "$command" == *eval* || "$command" == *exec* ]] && (( risk_score += 3 ))
+    [[ "$command" == *"&&"* || "$command" == *"||"* ]] && (( risk_score += 1 ))
+    [[ "$command" == *"/dev/sd"* || "$command" == *"/dev/nvme"* ]] && (( risk_score += 5 ))
+    [[ "$command" == *mkfs* || "$command" == *"dd "* ]] && (( risk_score += 5 ))
+
     echo $risk_score
 }
 
@@ -186,7 +193,8 @@ _confirm_execution() {
         echo -e "Risk Seviyesi: $risk_score/$MAX_RISK_SCORE"
         echo -e "Komut: \e[31m$command\e[0m"
         echo ""
-        read -p "Devam etmek için 'CONFIRM' yazın (büyük harf): " confirmation
+        # zsh'in read'i -p kabul etmez; prompt sözdizimi "cevap?metin"dir.
+        read -r "confirmation?Devam etmek için 'CONFIRM' yazın (büyük harf): "
         
         if [[ "$confirmation" != "CONFIRM" ]]; then
             _audit_log "SECURITY" "HIGH_RISK_REJECTED" "Risk: $risk_score, Command: $command"

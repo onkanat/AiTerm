@@ -18,9 +18,16 @@ AiTerm v2.0 ile birlikte:
 - Bu sayede Terminal ekranına asla ham ve tehlikeli olabilecek ayrıştırılamamış çıktılar basılmaz.
 
 ### 3. Kullanıcı Onayı
-AiTerm hiçbir komutu **kullanıcı onayı olmadan** otomatik çalıştırmaz.
-- LLM'in önerdiği komutlar terminalinize sadece *yazılır*.
-- Çalıştırmak (Enter) kullanıcının sorumluluğundadır.
+AiTerm interaktif terminalde hiçbir komutu **onaysız** çalıştırmaz: LLM'in önerdiği komut önce yazılır, çalıştırmak için `E` (Execute) onayı istenir.
+- Onay davranışı ortama göre değişir ve bu **bilinçli** bir tasarım kararıdır:
+  - **Gerçek terminal (TTY):** `Çalıştır [E] / Düzenle [D] / İptal` sorulur.
+  - **TTY olmayan ortam / ajan kabuğu:** Onay sorulamadığı için komut yazılır ve yürütülür; bu yol audit log'a `NON_TTY_CONFIRM_BYPASS` / `AGENT_CONFIRM_BYPASS` olarak kaydedilir.
+- Bu davranışı sıkılaştırmak için `SECURITY_LEVEL` ve `MAX_RISK_SCORE` ayarları kullanılabilir; yüksek riskli komutlar (eşik üstü) `CONFIRM` yazılmadan reddedilir.
+
+## Kara Liste Bakımı ve Kurulum
+Kara liste (`config/blacklist.txt`, PCRE kalıpları) çalışma anında `~/.config/smart_execute/blacklist.txt` dosyasına kopyalanır. Kurulum düzeni (`~/.smart_execute/`) dahil tüm yerleşimlerde kaynak dosya bulunur; dosya bulunamazsa kara liste **boş kalır** ve yalnız yerleşik `case` kalıpları korur. Kurulumdan sonra `smart-execute status` ve bir `pkexec` denemesiyle listenin yüklendiğini doğrulayın.
+
+---
 
 ## Güvenlik Zafiyeti Bildirimi
 Eğer AiTerm'in güvenlik modelini aşan bir zafiyet bulursanız (örneğin kara listedeki bir komutun LLM manipülasyonu ile çalıştırılması) lütfen sorunu doğrudan GitHub "Issues" bölümünden **[SECURITY]** etiketi ile bildirin. Zafiyetler öncelikli olarak değerlendirilip yamalanacaktır.

@@ -31,9 +31,9 @@ echo -e "${YELLOW}⚠️  GÜVENLIK UYARISI:${NC}"
 echo "Bu yazılım LLM kullanarak terminal komutları üretir."
 echo "Potansiyel olarak tehlikeli olabilir. Kendi riskinizle kullanın."
 echo ""
-read -p "Devam etmek istiyor musunuz? [y/N]: " -n 1 -r
+read -p "Devam etmek istiyor musunuz? [y/N]: " -n 1 -r || true
 echo
-if [[ ! $REPLY =~ ^[Yy]$ ]]; then
+if [[ ! ${REPLY:-} =~ ^[Yy]$ ]]; then
     echo "Kurulum iptal edildi."
     exit 1
 fi
@@ -87,9 +87,9 @@ if [[ ${#missing_tools[@]} -gt 0 ]]; then
     fi
     
     echo ""
-    read -p "Devam etmek istiyor musunuz? [y/N]: " -n 1 -r
+    read -p "Devam etmek istiyor musunuz? [y/N]: " -n 1 -r || true
     echo
-    if [[ ! $REPLY =~ ^[Yy]$ ]]; then
+    if [[ ! ${REPLY:-} =~ ^[Yy]$ ]]; then
         echo "Kurulum iptal edildi."
         exit 1
     fi
@@ -135,17 +135,34 @@ for module in "${modules[@]}"; do
     fi
 done
 
+# Kara liste/beyaz liste şablonlarını BİR DE config/ altına koy: yükleyici hem
+# $INSTALL_DIR/config/ hem $INSTALL_DIR/ kökünü arar (eski sürümde yalnız kök
+# kopyalanıyordu ve yükleyici oraya bakmadığı için kara liste BOŞ kalıyordu).
+mkdir -p "$INSTALL_DIR/config"
+for cfg in "config/blacklist.txt" "config/security.conf"; do
+    [[ -f "$PROJECT_ROOT/$cfg" ]] && cp "$PROJECT_ROOT/$cfg" "$INSTALL_DIR/config/"
+done
+echo -e "${GREEN}✓${NC} config/ şablonları kopyalandı"
+
 # Shell konfigürasyonunu güncelle
 echo ""
 echo "Shell konfigürasyonu güncelleniyor..."
 
-SOURCE_LINE="source $INSTALL_DIR/smart_execute_v2.zsh"
+SOURCE_LINE="source \"$INSTALL_DIR/smart_execute_v2.zsh\""
 PATH_LINE="export PATH=\"\$PATH:$INSTALL_DIR/bin\""
 
-if grep -q "smart_execute" "$SHELL_RC" 2>/dev/null; then
+# Mevcut kurulumu yedekle (üzerine sessizce yazmak yerine)
+if [[ -d "$INSTALL_DIR" && -f "$INSTALL_DIR/smart_execute_v2.zsh" ]]; then
+    BACKUP_DIR="${INSTALL_DIR}.bak.$(date +%Y%m%d%H%M%S)"
+    cp -R "$INSTALL_DIR" "$BACKUP_DIR" 2>/dev/null && \
+        echo -e "${YELLOW}⚠️  Mevcut kurulum yedeklendi: $BACKUP_DIR${NC}"
+fi
+
+# rc dosyasında tam olarak bu kaynak satırı var mı? (eski sürüm "smart_execute"
+# geçen HERHANGİ bir satırı yeterli sayıp wiring'i atlıyordu)
+if grep -qF "$SOURCE_LINE" "$SHELL_RC" 2>/dev/null; then
     echo -e "${YELLOW}⚠️  Smart Execute zaten $SHELL_RC dosyasında mevcut${NC}"
-    # PATH eklenmiş mi kontrol et, eklenmediyse ekle
-    if ! grep -q "smart_execute/bin" "$SHELL_RC" 2>/dev/null; then
+    if ! grep -qF "$INSTALL_DIR/bin" "$SHELL_RC" 2>/dev/null; then
         echo "$PATH_LINE" >> "$SHELL_RC"
         echo -e "${GREEN}✓${NC} PATH tanımı $SHELL_RC dosyasına eklendi"
     fi
@@ -157,10 +174,14 @@ else
     echo -e "${GREEN}✓${NC} $SHELL_RC güncellendi"
 fi
 
-# Yapılandırma dizinini oluştur
+# Yapılandırma dizinini oluştur (kullanıcı ayarları korunur, 700)
 CONFIG_DIR="$HOME/.config/smart_execute"
 mkdir -p "$CONFIG_DIR"
-echo -e "${GREEN}✓${NC} Yapılandırma dizini oluşturuldu: $CONFIG_DIR"
+chmod 700 "$CONFIG_DIR" 2>/dev/null
+if [[ ! -f "$CONFIG_DIR/blacklist.txt" && -f "$INSTALL_DIR/config/blacklist.txt" ]]; then
+    cp "$INSTALL_DIR/config/blacklist.txt" "$CONFIG_DIR/blacklist.txt"
+fi
+echo -e "${GREEN}✓${NC} Yapılandırma dizini hazır: $CONFIG_DIR"
 
 # Kurulum tamamlandı
 echo ""

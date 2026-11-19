@@ -1,1 +1,4 @@
 *.log
+test_tmp/
+data/index.json
+*.bak.*

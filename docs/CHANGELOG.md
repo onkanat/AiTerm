@@ -1,5 +1,39 @@
 # Changelog - Smart Execute v2.0
 
+## v2.0.4 - Güvenlik ve CLI düzeltmeleri (2026-10-21)
+
+### ✅ Durum: ÜRETİM İÇİN HAZIR (STABLE)
+
+Kod incelemesi sonrası bulunan 6 kritik + 12 uyarı düzeyi bulgu kapatıldı.
+
+#### Kritik düzeltmeler
+* **TTY kapısı kaldırıldı:** `[[ -t 0 ]] || return 0` üst düzey erken çıkışı dosyanın tamamını (tüm fonksiyonlar dahil) devre dışı bırakıyordu; TTY'siz kabuklarda `aiterm status/ask/explain/run` "command not found" veriyordu. ZLE/`bindkey` çağrıları yalnız interaktif blokta kalır.
+* **Kullanıcı isteği prompt'a geri eklendi:** `_get_enhanced_prompt` isteği düşürüyordu; model yalnız ortam bağlamını görüyordu (istek 0 kez geçiyordu).
+* **Eksik sağlayıcılar yazıldı:** `_call_openai` ve `_call_anthropic` hiç tanımlı değildi; artık Chat Completions / Messages API üzerinden çalışıyorlar.
+* **Kara liste kurulu düzende yükleniyor:** `~/.smart_execute/` yerleşiminde şablon bulunamadığı için liste BOŞ kalıyordu (0 kalıp, `pkexec` serbest). Yeni `config/` kopyası + ek arama yolu + `blacklist-refresh` komutu.
+* **Gömülü LAN IP'si kaldırıldı:** `192.168.1.14` fallback'i yerine `OLLAMA_REMOTE_URL`/`OLLAMA_REMOTE_HOST` (tanımsızsa uzak sağlayıcı zincire girmez).
+* **API anahtarları:** sihirbaz artık anahtarı 600 izinli ayrı dosyaya yazar (yapılandırma dosyasına düz metin yazmıyordu); Gemini anahtarı URL yerine `x-goog-api-key` başlığında.
+
+#### Diğer düzeltmeler
+* **OpenAI uyumlu uçlar:** `OPENAI_BASE_URL` / `ANTHROPIC_BASE_URL` desteği eklendi (Ollama `/v1`, LM Studio, llama.cpp, LAN'daki model sunucusu). `SMART_EXECUTE_CURL_OPTS` ile `--ipv4` gibi curl seçenekleri geçirilebilir.
+* **Sağlayıcı önceliği:** yapılandırmadaki `LLM_PROVIDER` artık öncelikli; karmaşıklığa göre otomatik seçim `SMART_EXECUTE_AUTO_PROVIDER=true` ile açılır (eskiden basit sorgular sessizce Ollama'ya düşüyordu).
+* **`scripts/update_install.sh`:** mevcut kurulumu yedekleyip repodan tazeleyen ve sonucu doğrulayan güncelleme scripti.
+* `jq --argbool` (jq'da yok) → `--argjson`: `aiterm run -f json` artık çalışıyor.
+* Model haritası config yüklendikten sonra tazeleniyor (`_refresh_model_map`); kullanıcının seçtiği model artık yok sayılmıyor ("model not found" hatası).
+* zsh'de geçersiz `read -p` kullanımları `read "var?prompt"` biçimine çevrildi (sihirbaz + yüksek-risk `CONFIRM` onayı çalışmıyordu).
+* `_assess_risk` tırnaklı regex'leri glob/`=~` ile yeniden yazıldı (`/dev/sd`, `curl|sh`, `chmod 777` artık skora giriyor); `MAX_RISK_SCORE` varsayılanı config ile hizalandı (3).
+* `rm -rf` blanket bloğu hedefli hale getirildi: `rm -rf /`, sistem dizinleri, `.`/`..`/`*` engellenir; `rm -rf ./build`, `/tmp/x` serbest (risk skoru + onay devreye girer).
+* `| @@` hattı kara listeden geçiyor ve stderr yutulmuyor.
+* `aiterm` CLI router'ı yalnız doğrudan çalıştırıldığında devreye giriyor (`ZSH_EVAL_CONTEXT`), `source` edildiğinde yan etki/LLM çağrısı yok; `exit` yerine dönüş kodları. `aiterm run -- cmd arg` eval'siz çalışır.
+* `_extract_json_from_response` kaldırıldı; JSON alan ayıklama tek uygulama: `_extract_json_field`.
+* `cross_shell.zsh`: sabit cevap döndüren sahte LLM ve zayıf güvenlik kopyaları kaldırıldı, core'a delege edildi; `alias git=...` auto-wrap'ten çıkarıldı.
+* Cache/audit dosyaları 600, dizinler 700; kabuk geçmişi filtresi sertleştirildi (`AWS_`, `--password`, keychain, `Authorization` vb. bağlama girmiyor) ve `SMART_EXECUTE_HISTORY_CONTEXT` ile kapatılabilir.
+* `install.sh`: mevcut kurulum yedeği, tam-eşleşmeli rc wiring, tırnaklı source satırı, `config/` şablon kopyası.
+* `data/index.json` (mutlak yerel yollar içeren üretilmiş dosya) takipten çıkarıldı; veri setine DANGER/ret örnekleri eklendi ve iki tehlikeli örnek (`docker system prune -a --volumes -f`, keychain parola okuma) düzeltildi.
+* Test paketi: 34/34 PASS (öncesi 32/34).
+
+---
+
 ## v2.0.3 - Foolproof JSON Parsing ve Reasoning Model Desteği (2026-08-16)
 
 ### ✅ Durum: ÜRETİM İÇİN HAZIR (STABLE)

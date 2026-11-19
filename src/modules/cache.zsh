@@ -10,6 +10,8 @@ CACHE_TTL=${CACHE_TTL:-3600}  # 1 saat varsayılan
 _init_cache() {
     [[ "$ENABLE_CACHE" != "true" ]] && return 0
     mkdir -p "$CACHE_DIR"
+    # Yanıtlar komut metni ve dizin yolu içerir: dizin 700, dosyalar 600.
+    chmod 700 "$CACHE_DIR" 2>/dev/null
 }
 
 # Hash hesaplama
@@ -61,8 +63,9 @@ _cache_response() {
     local query_hash=$(_calculate_hash "$query")
     local cache_file="$CACHE_DIR/$query_hash"
     
-    # Cache'e kaydet
-    echo "$response" > "$cache_file"
+    # Cache'e kaydet (izinler: yalnız sahibi okuyabilir)
+    ( umask 077; print -r -- "$response" > "$cache_file" )
+    chmod 600 "$cache_file" 2>/dev/null
     _audit_log "CACHE" "STORE" "Query hash: $query_hash"
 }
 

@@ -2,8 +2,9 @@
 # Bu dosya otomatik olarak oluşturulmuştur
 
 # Dosya Sistemi Saldırıları
-rm\s+-rf\s+/
-rm\s+-rf\s+\.\.?/
+rm\s+-rf\s+/(\s|$)
+rm\s+-rf\s+/(etc|usr|bin|sbin|var|opt|System|Library|Users)(\s|/|$)
+rm\s+-rf\s+(\.\.?/?|\.\*|[*])(\s|$)
 rm\s+-rf\s+--no-preserve-root\s+/
 find.*-delete
 find.*-exec.*rm

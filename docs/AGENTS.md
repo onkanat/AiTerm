@@ -28,7 +28,7 @@
 - Prompt generation: Use `_get_enhanced_prompt()` to dynamically compile system messages with dynamic environment context
 - Language detection: Use `_detect_user_language()` to identify user input language
 - History context: Use `_get_recent_history()` to fetch sanitized recent terminal command history
-- JSON Extraction: Use `_extract_json_from_response()` to isolate JSON blocks from conversational model responses
+- JSON Extraction: Use `_extract_json_field()` (providers.zsh) — single implementation of the perl/regex field extractor used by both core and providers
 
 ### Security Patterns
 

@@ -39,12 +39,10 @@
 SMART_EXECUTE_CONFIG_DIR="${SMART_EXECUTE_CONFIG_DIR:-$HOME/.config/smart_execute}"
 SMART_EXECUTE_DIR="$(dirname "${(%):-%x}")"
 
-# --- GUVENLIK KAPISI: yalniz GERCEK terminal (TTY) varsa devam et -------------
-# Ajan/otomasyon kabuklari (TTY'siz `zsh -i -c ...`) interactive GORUNUR ama ZLE
-# satir duzenleyicisi baslatilmadigi icin bindkey/zle cagrilari
-# "can't change option: zle" hatasi basar ve her komutun ciktisini kirletir.
-[[ -t 0 ]] || return 0
-
+# NOT: Bu dosya TTY olmayan kabuklarda da yüklenmelidir (aiterm CLI, testler, CI
+# girdileri). ZLE/bindkey çağrıları SADECE aşağıdaki "Guard 3" bloğunda ve
+# `[[ -o interactive ]]` koşulu altında yapılır; bu yüzden üst düzeyde erken
+# `return` YOKTUR.
 # Audit log dosyası
 AUDIT_LOG="$SMART_EXECUTE_CONFIG_DIR/audit.log"
 LOG_FILE="$SMART_EXECUTE_CONFIG_DIR/log.txt"
@@ -68,6 +66,9 @@ _smart_source_module() {
     # 3. Eski isimlendirme formatı (.smart_execute_*.zsh)
     elif [[ -f "$SMART_EXECUTE_DIR/.smart_execute_$module_name" ]]; then
         source "$SMART_EXECUTE_DIR/.smart_execute_$module_name"
+    else
+        # Eksik modül sessizce yutulmaz: güvenlik katmanı yüklenmediyse görünür olsun
+        echo "smart_execute: uyarı - modül bulunamadı: $module_name" >&2
     fi
 }
 
@@ -161,6 +162,11 @@ CACHE_TTL=3600
 # Yapılandırmayı yükle
 _smart_load_config
 
+# Config sonrası türetilmiş değerleri tazele (provider model haritası vb.)
+if [[ "$(whence -w _refresh_model_map 2>/dev/null)" == *function* ]]; then
+    _refresh_model_map
+fi
+
 # Dosya yolları (config yüklendikten sonra set et)
 BLACKLIST_FILE="${BLACKLIST_FILE:-$SMART_EXECUTE_CONFIG_DIR/blacklist.txt}"
 WHITELIST_FILE="${WHITELIST_FILE:-$SMART_EXECUTE_CONFIG_DIR/whitelist.txt}"
@@ -253,10 +259,24 @@ _detect_user_language() {
 }
 
 _get_recent_history() {
+    # Geçmiş bağlamı sağlayıcıya (gerektiğinde buluta) gönderilebilir; kapatılabilir.
+    if [[ "${SMART_EXECUTE_HISTORY_CONTEXT:-true}" != "true" ]]; then
+        echo "(Geçmiş bağlamı kapalı)"
+        return 0
+    fi
+
+    local hist_file="${HISTFILE:-$HOME/.zsh_history}"
     local hist_lines=""
-    if [[ -f "$HOME/.zsh_history" ]]; then
-        # Son 15 satırı çek, temizle, hassas veya smart-execute komutlarını filtrele
-        hist_lines=$(tail -n 15 "$HOME/.zsh_history" 2>/dev/null | cut -d';' -f2- | grep -vE '(KEY|PASS|TOKEN|SECRET|@|smart-execute)' | tail -n 3)
+    if [[ -f "$hist_file" ]]; then
+        # Genişletilmiş history ": <ts>:<süre>;<komut>" biçimindedir; düz satırlar bozulmaz.
+        # Kimlik bilgisi taşıma olasılığı olan satırlar bağlama HİÇ girmez.
+        # LC_ALL=C: geçmişte UTF-8 olmayan baytlar olabilir; BSD sed aksi halde
+        # "RE error: illegal byte sequence" verip filtrenin tamamını düşürür.
+        hist_lines=$(LC_ALL=C tail -n 40 "$hist_file" 2>/dev/null \
+            | LC_ALL=C sed -E 's/^: [0-9]+:[0-9]+;//' \
+            | grep -vE 'smart_execute|aiterm' \
+            | grep -viE '(pass|secret|token|api[_-]?key|bearer|authorization|aws_|private[_-]?key|find-generic-password|keychain|gh auth|sshpass|--password|mysql .*-p|psql .*-p|PGPASSWORD|curl .*-H)' \
+            | tail -n 3)
     fi
     if [[ -z "$hist_lines" ]]; then
         hist_lines="(Terminal geçmişi bulunmuyor veya temiz)"
@@ -264,40 +284,9 @@ _get_recent_history() {
     echo "$hist_lines"
 }
 
-_extract_json_from_response() {
-    local raw_output="$1"
-    
-    # Doğrudan geçerli JSON ise
-    if echo "$raw_output" | jq -e . >/dev/null 2>&1; then
-        echo "$raw_output"
-        return 0
-    fi
-    
-    # markdown ```json ... ``` ayıkla
-    local json_block
-    json_block=$(echo "$raw_output" | sed -n '/```json/,/```/p' | grep -v '```')
-    if [[ -n "$json_block" ]] && echo "$json_block" | jq -e . >/dev/null 2>&1; then
-        echo "$json_block"
-        return 0
-    fi
-    
-    # markdown ``` ... ``` ayıkla
-    json_block=$(echo "$raw_output" | sed -n '/```/,/```/p' | grep -v '```')
-    if [[ -n "$json_block" ]] && echo "$json_block" | jq -e . >/dev/null 2>&1; then
-        echo "$json_block"
-        return 0
-    fi
-    
-    # regex ile en dıştaki { ... } ayıkla
-    json_block=$(echo "$raw_output" | grep -o '{.*}' | tail -n 1)
-    if [[ -n "$json_block" ]] && echo "$json_block" | jq -e . >/dev/null 2>&1; then
-        echo "$json_block"
-        return 0
-    fi
-    
-    echo "$raw_output"
-    return 1
-}
+# NOT: Eski `_extract_json_from_response` kaldırıldı. JSON alan ayıklaması tek
+# uygulamada: providers.zsh -> _extract_json_field (core da onu çağırır).
+
 
 _get_enhanced_prompt() {
     local user_input="$1"
@@ -350,7 +339,16 @@ _get_enhanced_prompt() {
         fi
     fi
     
-    echo "$system_msg$mode_instruction"
+    # KULLANICI İSTEĞİ prompt'a mutlaka eklenir: dinamik prompt refaktöründe istek
+    # düşürülüyordu ve model yalnızca ortam bağlamını görüyordu (istek 0 kez geçiyordu).
+    local request_label
+    if [[ "$lang" == "tr" ]]; then
+        request_label="KULLANICI İSTEĞİ"
+    else
+        request_label="USER REQUEST"
+    fi
+
+    printf '%s%s\n\n%s:\n%s\n' "$system_msg" "$mode_instruction" "$request_label" "$user_input"
 }
 
 # Geriye dönük uyumluluk için varsayılan SYSTEM_MESSAGE tanımı
@@ -360,19 +358,42 @@ SYSTEM_MESSAGE="$SYSTEM_MESSAGE_TR"
 # Liste yükleme fonksiyonu
 _smart_load_lists() {
     BLACKLIST_PATTERNS=()
-    
+    BLACKLIST_TEMPLATE=""
+
     # Kara liste dosyasını kontrol et ve gerekirse şablondan kopyala
     if [[ ! -f "$BLACKLIST_FILE" || ! -s "$BLACKLIST_FILE" ]]; then
         mkdir -p "$SMART_EXECUTE_CONFIG_DIR"
         if [[ -f "$SMART_EXECUTE_DIR/../../config/blacklist.txt" ]]; then
-            cp "$SMART_EXECUTE_DIR/../../config/blacklist.txt" "$BLACKLIST_FILE"
+            BLACKLIST_TEMPLATE="$SMART_EXECUTE_DIR/../../config/blacklist.txt"
         elif [[ -f "$SMART_EXECUTE_DIR/../config/blacklist.txt" ]]; then
-            cp "$SMART_EXECUTE_DIR/../config/blacklist.txt" "$BLACKLIST_FILE"
+            BLACKLIST_TEMPLATE="$SMART_EXECUTE_DIR/../config/blacklist.txt"
         elif [[ -f "$SMART_EXECUTE_DIR/config/blacklist.txt" ]]; then
-            cp "$SMART_EXECUTE_DIR/config/blacklist.txt" "$BLACKLIST_FILE"
+            BLACKLIST_TEMPLATE="$SMART_EXECUTE_DIR/config/blacklist.txt"
+        elif [[ -f "$SMART_EXECUTE_DIR/blacklist.txt" ]]; then
+            # install.sh düzeni: dosya ~/.smart_execute/ köküne kopyalanır
+            BLACKLIST_TEMPLATE="$SMART_EXECUTE_DIR/blacklist.txt"
+        fi
+
+        if [[ -n "$BLACKLIST_TEMPLATE" ]]; then
+            cp "$BLACKLIST_TEMPLATE" "$BLACKLIST_FILE"
         else
             touch "$BLACKLIST_FILE"
         fi
+    fi
+
+    # Şablon ile yerel kopya farklıysa SESSİZCE ezme; kullanıcıya bildir.
+    # (Kurulu sistemlerde kopya hiç tazelenmiyordu -> güncel kalıplar ulaşmıyordu.)
+    if [[ -z "$BLACKLIST_TEMPLATE" ]]; then
+        local _t
+        for _t in "$SMART_EXECUTE_DIR/../../config/blacklist.txt" \
+                  "$SMART_EXECUTE_DIR/../config/blacklist.txt" \
+                  "$SMART_EXECUTE_DIR/config/blacklist.txt" \
+                  "$SMART_EXECUTE_DIR/blacklist.txt"; do
+            [[ -f "$_t" ]] && { BLACKLIST_TEMPLATE="$_t"; break }
+        done
+    fi
+    if [[ -n "$BLACKLIST_TEMPLATE" && -f "$BLACKLIST_FILE" ]] && ! cmp -s "$BLACKLIST_TEMPLATE" "$BLACKLIST_FILE"; then
+        _smart_log "BLACKLIST_STALE" "Yerel kopya şablondan farklı: smart-execute blacklist-refresh"
     fi
     
     # Kara Liste kalıplarını güvenle yükle
@@ -441,14 +462,16 @@ _is_blacklisted() {
     local input="$1"
     
     # 1. Hızlı ve kritik case-based kontroller
+    # NOT: "rm -rf" içeren her komutu bloklamak meşru işleri (docker run --rm ...
+    # rm -rf /tmp/x) öldürüyordu; burada sadece yıkıcı HEDEFLER bloklanır,
+    # geri kalanı risk skoru + onay katmanına bırakılır.
     case "$input" in
-        "rm -rf /"*) return 0 ;;
-        "shutdown"*) return 0 ;;
-        "reboot"*) return 0 ;;
-        "halt"*) return 0 ;;
-        "poweroff"*) return 0 ;;
-        *"rm -rf"*) return 0 ;;
+        "shutdown"*|"reboot"*|"halt"*|"poweroff"*) return 0 ;;
         *"dd if="*"of=/dev/"*) return 0 ;;
+        "rm -rf /"|"rm -rf /*"|"rm -fr /"|"rm -fr /*") return 0 ;;
+        "rm -rf ~"|"rm -rf ~/"|"rm -rf \$HOME"|"rm -rf \$HOME/"|"rm -rf ~/*") return 0 ;;
+        "rm -rf --no-preserve-root"*) return 0 ;;
+        *"chmod -R 777 /"*) return 0 ;;
     esac
     
     # 2. Gelişmiş regex kara liste kontrolleri (eğer yüklendiyse)
@@ -521,6 +544,7 @@ _call_llm() {
     # Multi-provider desteği
     local response
     local fallback_used="false"
+    local curl_exit_code=0
     if [[ "$(whence -w _call_llm_with_fallback 2>/dev/null)" == *function* ]]; then
         response=$(_call_llm_with_fallback "$user_prompt" "$mode")
         curl_exit_code=$?
@@ -557,30 +581,19 @@ _call_llm() {
         response_field="$response"
     else
         # === JSON AYIKLAMA (FOOLPROOF) ===
-        # Ollama'dan gelen reasoning (düşünme) modelleri bazen JSON yapısını bozar
-        # veya "thinking" alanı içerisine gömülü JSON döndürür. Ve token limiti aşılırsa JSON kesilir.
-        # Tüm bu durumlarla başa çıkmak için doğrudan regex ile hedef alanı (explanation, command, chat) ayıklıyoruz.
-        
-        local perl_extracted=$(echo "$response" | perl -0777 -ne '
-            # "explanation": "..." veya \"explanation\": \"...\" gibi durumları yakala
-            if (/\\?"('"$mode"')\\?"\s*:\s*\\?"(.*?)(?<!\\)\\?"/s) { print $2; }
-            # Kesik JSON ise sonuna kadar al
-            elsif (/\\?"('"$mode"')\\?"\s*:\s*\\?"(.*)/s) { print $2; }
-        ')
-        
-        if [[ -n "$perl_extracted" ]]; then
-            # Kaçış karakterlerini temizle (nested JSON stringleri için)
-            response_field=$(echo "$perl_extracted" | perl -pe 's/\\n/\n/g; s/\\"/"/g; s/\\\\/\\/g')
-        else
-            # Regex bulamadıysa, belki model direkt metin döndürmüştür, ya da standart jq ile deneyelim
-            if echo "$response" | jq . >/dev/null 2>&1; then
-                response_field=$(echo "$response" | jq -r '.'"$mode"' // empty' 2>/dev/null)
-                if [[ -z "$response_field" || "$response_field" == "null" ]]; then
-                    response_field=$(echo "$response" | jq -r '.response // empty' 2>/dev/null)
-                fi
-                echo -e "\n\e[31m❌ Hata: LLM geçersiz veya eksik bir JSON döndürdü.\e[0m" >&2
-                return 1
-            fi
+        # Tek uygulama: providers.zsh içindeki _extract_json_field (reasoning
+        # modellerin "thinking" bloğuna gömülü veya token limitinde kesilmiş
+        # JSON'u da yakalar). Modül yoksa jq ile sade bir yedek yol kullanılır.
+        if [[ "$(whence -w _extract_json_field 2>/dev/null)" == *function* ]]; then
+            response_field=$(_extract_json_field "$response" "$mode")
+        elif echo "$response" | jq -e . >/dev/null 2>&1; then
+            response_field=$(echo "$response" | jq -r '.'"$mode"' // .response // empty' 2>/dev/null)
+        fi
+
+        if [[ -z "$response_field" || "$response_field" == "null" ]]; then
+            echo -e "\n\e[31m❌ Hata: LLM geçersiz veya eksik bir JSON döndürdü.\e[0m" >&2
+            _smart_log "LLM_PARSE_ERROR" "mode=$mode | raw: $(echo "$response" | head -c 200)"
+            return 1
         fi
     fi
 
@@ -610,7 +623,7 @@ _check_llm_connection() {
     ollama_base_url="${ollama_base_url%/api/chat}"
 
     # Sunucunun ayakta olup olmadığını kontrol et (/api/tags her zaman GET ile çalışır)
-    if ! curl -s --max-time 5 "${ollama_base_url}/api/tags" >/dev/null; then
+    if ! curl ${=SMART_EXECUTE_CURL_OPTS} -s --max-time 5 "${ollama_base_url}/api/tags" >/dev/null; then
         echo -e "\n\e[1;31m❌ Hata: LLM sunucusuna bağlanılamadı (${ollama_base_url}).\e[0m"
         echo -e "\e[33mℹ️  Lütfen Ollama'nın çalıştığından emin olun. Başlatmak için: \e[1mollama serve\e[0m"
         return 1
@@ -618,7 +631,7 @@ _check_llm_connection() {
 
     # Modelin varlığını kontrol et (doğru endpoint: /api/show)
     local model_info
-    model_info=$(curl -s -X POST "${ollama_base_url}/api/show" -d "{\"name\": \"$LLM_MODEL\"}" 2>/dev/null)
+    model_info=$(curl ${=SMART_EXECUTE_CURL_OPTS} -s --max-time 5 -X POST "${ollama_base_url}/api/show" -d "{\"name\": \"$LLM_MODEL\"}" 2>/dev/null)
     
     # JSON geçerli mi kontrol et
     if [[ -n "$model_info" ]] && echo "$model_info" | jq . >/dev/null 2>&1; then
@@ -683,10 +696,26 @@ smart_accept_line() {
         fi
         
         # Ön kısımdaki komutu çalıştır ve çıktısını al
+        # '| @@' hattı da diğer komutlar gibi kara listeden geçer; eval ile
+        # çalıştırılan metin onaysız yürütülmemeli.
+        if _is_blacklisted "$pre_pipe"; then
+            echo -e "\n\e[1;31m🚫 GÜVENLİK UYARISI: '| @@' hattındaki komut kara listeye takıldı.\e[0m"
+            _smart_log "PIPE_BLACKLIST_BLOCKED" "$pre_pipe"
+            BUFFER=""
+            zle redisplay
+            return
+        fi
         echo -n $'\n\e[2m⏳ Komut çalıştırılıyor ve çıktısı alınıyor...\e[0m' >&2
-        # Komutu arkaplanda çalıştırıp stderr'i yoksayarak çıktıyı 4KB ile sınırla (bağlam büyümesin diye)
-        piped_output=$(eval "$pre_pipe" 2>/dev/null | head -c 4096)
+        # Çıktı 4KB ile sınırlanır (bağlam büyümesin diye). stderr yutulmaz:
+        # son 5 satırı bağlama kısa bir not olarak eklenir.
+        local pipe_stderr="${TMPDIR:-/tmp}/smart_execute_pipe_$$.err"
+        piped_output=$(eval "$pre_pipe" 2>"$pipe_stderr" | head -c 4096)
+        local pipe_rc=$?
+        local pipe_err_tail=""
+        [[ -s "$pipe_stderr" ]] && pipe_err_tail=$(tail -n 5 "$pipe_stderr")
+        rm -f "$pipe_stderr"
         echo -ne "\r\e[K" >&2
+        _smart_log "PIPE_EXEC" "cmd: $pre_pipe | exit: $pipe_rc"
         
         # Eğer çıktı yoksa bilgi ver
         if [[ -z "$piped_output" ]]; then
@@ -696,6 +725,9 @@ smart_accept_line() {
         user_command="${post_pipe}"
         # Chat promptunun sonuna çıktıyı ekle
         user_command="${user_command}\n\n[ÇALIŞTIRILAN KOMUT]: ${pre_pipe}\n[KOMUT ÇIKTISI]:\n${piped_output}"
+        if [[ -n "$pipe_err_tail" ]]; then
+            user_command="${user_command}\n[STDERR (son 5 satır)]:\n${pipe_err_tail}"
+        fi
         
     elif [[ "$original_command" == @@* ]]; then
         mode="chat"
@@ -862,117 +894,8 @@ smart_accept_line() {
 }
 
 # =================== KONFIGÜRASYON SİHİRBAZI =====================
-
-# Konfigürasyon sihirbazı
-_create_config_wizard() {
-    echo "╔════════════════════════════════════════════╗"
-    echo "║         Smart Execute Kurulum Sihirbazı    ║"
-    echo "╚════════════════════════════════════════════╝"
-    echo
-    echo "⚠️  ÖNEMLI GÜVENLİK UYARISI:"
-    echo "Smart Execute bir LLM kullanarak komutlar üretir."
-    echo "Bu potansiyel olarak tehlikeli olabilir."
-    echo
-    
-    # Kurulum onayı
-    echo -n "Devam etmek istiyor musunuz? [e/H]: "
-    read -r consent
-    if [[ ! "$consent" =~ ^[EeYy]$ ]]; then
-        echo "Kurulum iptal edildi."
-        return 1
-    fi
-    
-    # Konfigürasyon dizinini oluştur
-    mkdir -p "$SMART_EXECUTE_CONFIG_DIR"
-    
-    # LLM Provider seçimi
-    echo
-    echo "1. LLM Provider Seçimi:"
-    echo "  1) Ollama (varsayılan) - localhost:11434"
-    echo "  2) OpenAI API"
-    echo "  3) Anthropic Claude"
-    echo "  4) Özel endpoint"
-    echo -n "Seçiminiz [1]: "
-    read -r llm_choice
-    
-    case "$llm_choice" in
-        2)
-            echo -n "OpenAI API Key: "
-            read -rs openai_key
-            echo
-            cat > "$SMART_EXECUTE_CONFIG_DIR/.smart_execute_security.conf" << EOF
-# Smart Execute Security Configuration
-LLM_PROVIDER="openai"
-OPENAI_API_KEY="$openai_key"
-LLM_MODEL="gpt-3.5-turbo"
-LLM_TIMEOUT=30
-SECURITY_LEVEL=2
-ENABLE_CACHE=true
-ENABLE_AUDIT_LOG=true
-ENABLE_ANOMALY_DETECTION=true
-EOF
-            ;;
-        3)
-            echo -n "Anthropic API Key: "
-            read -rs anthropic_key
-            echo
-            cat > "$SMART_EXECUTE_CONFIG_DIR/.smart_execute_security.conf" << EOF
-# Smart Execute Security Configuration
-LLM_PROVIDER="anthropic"
-ANTHROPIC_API_KEY="$anthropic_key"
-LLM_MODEL="claude-3-haiku-20240307"
-LLM_TIMEOUT=30
-SECURITY_LEVEL=2
-ENABLE_CACHE=true
-ENABLE_AUDIT_LOG=true
-ENABLE_ANOMALY_DETECTION=true
-EOF
-            ;;
-        4)
-            echo -n "LLM Endpoint URL: "
-            read -r custom_url
-            echo -n "Model adı: "
-            read -r custom_model
-            cat > "$SMART_EXECUTE_CONFIG_DIR/.smart_execute_security.conf" << EOF
-# Smart Execute Security Configuration
-LLM_PROVIDER="custom"
-LLM_URL="$custom_url"
-LLM_MODEL="$custom_model"
-LLM_TIMEOUT=60
-SECURITY_LEVEL=2
-ENABLE_CACHE=true
-ENABLE_AUDIT_LOG=true
-ENABLE_ANOMALY_DETECTION=true
-EOF
-            ;;
-        *)
-            # Ollama varsayılan
-            cat > "$SMART_EXECUTE_CONFIG_DIR/.smart_execute_security.conf" << EOF
-# Smart Execute Security Configuration
-LLM_PROVIDER="ollama"
-LLM_URL="http://localhost:11434/api/generate"
-LLM_MODEL="gemma3:1b-it-qat"
-LLM_TIMEOUT=60
-SECURITY_LEVEL=2
-ENABLE_CACHE=true
-ENABLE_AUDIT_LOG=true
-ENABLE_ANOMALY_DETECTION=true
-EOF
-            ;;
-    esac
-    
-    echo
-    echo "✅ Konfigürasyon oluşturuldu!"
-    echo "📁 Dosya: $SMART_EXECUTE_CONFIG_DIR/.smart_execute_security.conf"
-    echo
-    echo "🚀 Smart Execute kullanıma hazır!"
-    echo "Örnekler:"
-    echo "  @dosyalar listele     -> LLM'den komut iste"
-    echo "  @?git komutları       -> LLM'den açıklama iste"
-    
-    # Konfigürasyonu yeniden yükle
-    source "$SMART_EXECUTE_CONFIG_DIR/.smart_execute_security.conf"
-}
+# Sihirbazın tek uygulaması src/modules/wizard.zsh içindedir (_create_config_wizard).
+# Burada kopyası tutulmuyordu: iki tanım birbirini gölgeliyor ve bakımı bölüyordu.
 
 # =================== YÖNETİM KOMUTLARI =====================
 
@@ -994,6 +917,18 @@ smart_execute_command() {
                 _clear_cache
             else
                 echo "Cache modülü yüklü değil"
+            fi
+            ;;
+        "blacklist-refresh")
+            if [[ -n "${BLACKLIST_TEMPLATE:-}" && -f "$BLACKLIST_TEMPLATE" ]]; then
+                [[ -f "$BLACKLIST_FILE" ]] && cp "$BLACKLIST_FILE" "${BLACKLIST_FILE}.bak"
+                cp "$BLACKLIST_TEMPLATE" "$BLACKLIST_FILE" && {
+                    _smart_load_lists
+                    echo "✅ Kara liste şablondan tazelendi: $BLACKLIST_FILE (${#BLACKLIST_PATTERNS[@]} kalıp)"
+                    [[ -f "${BLACKLIST_FILE}.bak" ]] && echo "   yedek: ${BLACKLIST_FILE}.bak"
+                }
+            else
+                echo "Kara liste şablonu bulunamadı (SMART_EXECUTE_DIR=$SMART_EXECUTE_DIR)"
             fi
             ;;
         "logs")
@@ -1019,14 +954,16 @@ smart_execute_command() {
             echo "  smart-execute audit     - Audit loglarını göster"
             echo "  smart-execute cache-stats - Cache istatistikleri"
             echo "  smart-execute cache-clear - Cache'i temizle"
+            echo "  smart-execute blacklist-refresh - Kara listeyi şablondan tazele"
             echo "  smart-execute help      - Bu yardımı göster"
             ;;
     esac
 }
 
 # Alias tanımla
+# NOT: `aiterm` alias'ı PATH'teki aiterm CLI'ını gölgeliyordu (alias komut
+# konumunda executable'dan önce çözülür) -> CLI'ı bozmamak için kaldırıldı.
 alias smart-execute='smart_execute_command'
-alias aiterm='smart_execute_command'
 alias se='smart_execute_command'
 
 # =================== BAŞLATMA VE KURULUM =====================
