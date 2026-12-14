@@ -1,5 +1,23 @@
 # Changelog - Smart Execute v2.0
 
+## v2.0.5 - Oturum Bütçesi, Biçim-Hatası Koruması ve JSONL İz Kaydı (2026-12-14)
+
+### 🚀 Yeni Özellikler
+* **Oturum Bütçe Üçlüsü (`calls` / `wall_time` / `cost`):** `MAX_CALLS_PER_SESSION=30`, `MAX_WALL_TIME_PER_SESSION=90`, `MAX_COST_PER_SESSION=0` (`0` = sınırsız) sınırları eklendi. `_call_llm` alt kabukta (`$(...)`) çalıştığı için oturum sayacı `.session_state_<id>` (`600` izinli) dosyasında tutulur; `_effective_llm_timeout` kalan oturum duvar süresini curl zaman aşımına yansıtır ve aşımda `[LimitsExceeded]` mesajıyla çıkış kodu `2` döner.
+* **Biçim-Hatası Yeniden Deneme ve Ardışık Eşik:** `MAX_FORMAT_RETRIES=2` ile bozuk JSON yanıtlarında aynı sağlayıcıya düzeltme yönergesiyle yeniden deneme yapılır; `MAX_FORMAT_ERRORS=3` ardışık eşiği aşılınca çıkış kodu `3` ile durup `/komut` elle yazma ve `smart-execute budget-reset` önerir. Başarılı yanıt sayacı sıfırlar.
+* **Maskeli JSONL İz Kaydı (`SMART_EXECUTE_TRACE=1`):** Varsayılan kapalıdır (`SMART_EXECUTE_TRACE=0`). Etkinleştirildiğinde `_mask_secrets` ile API anahtarları ve `Bearer` token'lar maskelenerek `trace.jsonl` (`600` izinli) dosyasına istek, yanıt, süre ve token/maliyet kaydı yazılır.
+* **CLI ve Sihirbaz Senkronu:** `smart-execute` ve `aiterm` CLI'a `budget`, `budget-reset` ve `trace` alt komutları eklendi; `status` çıktısı bütçe ve iz durumunu gösterir; `config/security.conf` ve `wizard.zsh` yeni ayarlarla senkronize edildi.
+
+### 🔧 Düzeltmeler
+* `_parse_provider_response` sıkılaştırıldı: sağlayıcı API hata zarfları (`{"error": ...}`) veya JSON alanı çıkarılamayan bozuk yanıtlar artık ham metin/komut olarak yukarı sızdırılmıyor (çıkış `1` = sağlayıcı hatası, çıkış `2` = biçim hatası).
+* `_call_llm_with_fallback` içinde `ollama` seçiliyken fallback listesinde yinelenen `ollama` denemesi kaldırıldı.
+* Tüm ondalık maliyet ve JSONL sayı biçimlendirmeleri `LC_ALL=C awk` / `LC_ALL=C jq` ile izole edilerek Türkçe yerel ayarda (`tr_TR.UTF-8`) virgül kaynaklı bozulmalar engellendi.
+
+### 🧪 Testler
+* `scripts/test.sh basic` test paketi 34'ten **47/47 PASS** seviyesine çıkarıldı (bütçe limitleri, sıfırlama, biçim yeniden deneme/eşik, API hata zarfı reddi, maskeli JSONL iz kaydı; varsayılan ve `LC_ALL=tr_TR.UTF-8` yerel ayarlarında doğrulandı).
+
+---
+
 ## v2.0.4 - Güvenlik ve CLI düzeltmeleri (2026-10-21)
 
 ### ✅ Durum: ÜRETİM İÇİN HAZIR (STABLE)

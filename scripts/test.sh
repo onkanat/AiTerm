@@ -222,6 +222,125 @@ run_tests() {
     test_assert "Runs npm install" "source src/core/aiterm; _aiterm_should_bypass 'npm install' && echo 'bypass' || echo 'run'" "run"
     
     echo ""
+
+    # Budget, Format Guard & Trace Tests
+    echo "🛡️  Budget, Format Guard & Trace Tests"
+    echo "-------------------------------------"
+
+    test_function_exists "_check_session_budget"
+    test_function_exists "_session_budget_reset"
+    test_function_exists "_trace_log"
+    test_function_exists "_mask_secrets"
+
+    test_assert "Budget calls limit blocks 3rd call with exit 2" "(
+        export SMART_EXECUTE_SESSION_ID='test_calls_limit'
+        MAX_CALLS_PER_SESSION=2; MAX_WALL_TIME_PER_SESSION=90; MAX_COST_PER_SESSION=0
+        _session_budget_reset
+        _call_llm_provider() { print -r -- '{\"response\":\"{\\\"command\\\":\\\"pwd\\\"}\"}'; }
+        _call_llm_with_fallback 'q1' 'command' >/dev/null 2>&1 || exit 91
+        _call_llm_with_fallback 'q2' 'command' >/dev/null 2>&1 || exit 92
+        err_out=\$(_call_llm_with_fallback 'q3' 'command' 2>&1 >/dev/null); rc=\$?
+        [[ \$rc -eq 2 && \"\$err_out\" == *LimitsExceeded* ]] && echo 'ok' || echo \"rc=\$rc err=\$err_out\"
+    )" "ok"
+
+    test_assert "Budget wall-time limit blocks with exit 2" "(
+        export SMART_EXECUTE_SESSION_ID='test_wall_limit'
+        MAX_CALLS_PER_SESSION=30; MAX_WALL_TIME_PER_SESSION=1; MAX_COST_PER_SESSION=0
+        _session_state_write 1 0.000000 1500 0
+        err_out=\$(_check_session_budget 2>&1 >/dev/null); rc=\$?
+        [[ \$rc -eq 2 && \"\$err_out\" == *LimitsExceeded* ]] && echo 'ok' || echo \"rc=\$rc\"
+    )" "ok"
+
+    test_assert "Budget cost limit blocks after threshold" "(
+        export SMART_EXECUTE_SESSION_ID='test_cost_limit'
+        LLM_PROVIDER='openai'; OPENAI_MODEL='gpt-4o-mini'; SMART_EXECUTE_AUTO_PROVIDER='false'
+        MAX_CALLS_PER_SESSION=30; MAX_WALL_TIME_PER_SESSION=90; MAX_COST_PER_SESSION=0.001
+        _session_budget_reset
+        _call_llm_provider() { print -r -- '{\"choices\":[{\"message\":{\"content\":\"{\\\"command\\\":\\\"ls\\\"}\"}}],\"usage\":{\"prompt_tokens\":10000,\"completion_tokens\":1000}}'; }
+        _call_llm_with_fallback 'q1' 'command' >/dev/null 2>&1 || exit 91
+        err_out=\$(_call_llm_with_fallback 'q2' 'command' 2>&1 >/dev/null); rc=\$?
+        [[ \$rc -eq 2 && \"\$err_out\" == *LimitsExceeded* ]] && echo 'ok' || echo \"rc=\$rc\"
+    )" "ok"
+
+    test_assert "Budget reset clears counters and re-enables calls" "(
+        export SMART_EXECUTE_SESSION_ID='test_budget_reset'
+        MAX_CALLS_PER_SESSION=1; MAX_WALL_TIME_PER_SESSION=90; MAX_COST_PER_SESSION=0
+        _session_budget_reset
+        _call_llm_provider() { print -r -- '{\"response\":\"{\\\"command\\\":\\\"ls\\\"}\"}'; }
+        _call_llm_with_fallback 'q1' 'command' >/dev/null 2>&1
+        _call_llm_with_fallback 'q2' 'command' >/dev/null 2>&1; rc_blocked=\$?
+        _session_budget_reset
+        out=\$(_call_llm_with_fallback 'q3' 'command' 2>/dev/null); rc_ok=\$?
+        [[ \$rc_blocked -eq 2 && \$rc_ok -eq 0 && \"\$out\" == 'ls' ]] && echo 'ok' || echo \"b=\$rc_blocked o=\$rc_ok out=\$out\"
+    )" "ok"
+
+    test_assert "Format error retries and recovers on 2nd attempt" "(
+        export SMART_EXECUTE_SESSION_ID='test_fmt_retry'
+        MAX_CALLS_PER_SESSION=30; MAX_WALL_TIME_PER_SESSION=90; MAX_COST_PER_SESSION=0
+        MAX_FORMAT_RETRIES=2; MAX_FORMAT_ERRORS=3
+        _session_budget_reset
+        cnt_file=\"\$SMART_EXECUTE_CONFIG_DIR/mock_retry_cnt\"
+        echo 0 > \"\$cnt_file\"
+        _call_llm_provider() {
+            local n=\$(<\"\$cnt_file\"); n=\$((n + 1)); echo \$n > \"\$cnt_file\"
+            if [[ \$n -eq 1 ]]; then
+                print -r -- '{\"response\":\"not valid json here\"}'
+            else
+                print -r -- '{\"response\":\"{\\\"command\\\":\\\"ls -la\\\"}\"}'
+            fi
+        }
+        out=\$(_call_llm_with_fallback 'list' 'command' 2>/dev/null); rc=\$?
+        read -r _ _ _ fmt_err <<< \"\$(_session_state_read)\"
+        [[ \$rc -eq 0 && \"\$out\" == 'ls -la' && \$fmt_err -eq 0 ]] && echo 'ok' || echo \"rc=\$rc out=\$out fe=\$fmt_err\"
+    )" "ok"
+
+    test_assert "Format error exhaustion returns 3 and suggests manual command" "(
+        export SMART_EXECUTE_SESSION_ID='test_fmt_exhaust'
+        MAX_CALLS_PER_SESSION=30; MAX_WALL_TIME_PER_SESSION=90; MAX_COST_PER_SESSION=0
+        MAX_FORMAT_RETRIES=2; MAX_FORMAT_ERRORS=3
+        _session_budget_reset
+        _call_llm_provider() { print -r -- '{\"response\":\"still broken text\"}'; }
+        err_out=\$(_call_llm_with_fallback 'list' 'command' 2>&1 >/dev/null); rc1=\$?
+        err_out2=\$(_call_llm_with_fallback 'list' 'command' 2>&1 >/dev/null); rc2=\$?
+        [[ \$rc1 -eq 3 && \$rc2 -eq 3 && \"\$err_out\" == *\"elle yaz\"* && \"\$err_out2\" == *\"elle yaz\"* ]] && echo 'ok' || echo \"rc1=\$rc1 rc2=\$rc2\"
+    )" "ok"
+
+    test_assert "Provider API error envelope does not leak as command" "(
+        export SMART_EXECUTE_SESSION_ID='test_api_err'
+        MAX_CALLS_PER_SESSION=30; MAX_WALL_TIME_PER_SESSION=90; MAX_COST_PER_SESSION=0
+        _session_budget_reset
+        _call_llm_provider() { print -r -- '{\"error\":{\"message\":\"invalid api key\"}}'; }
+        out=\$(_call_llm_with_fallback 'list' 'command' 2>/dev/null); rc=\$?
+        [[ \$rc -eq 1 && -z \"\$out\" ]] && echo 'ok' || echo \"rc=\$rc out=\$out\"
+    )" "ok"
+
+    test_assert "JSONL trace enabled writes valid masked JSONL" "(
+        export SMART_EXECUTE_SESSION_ID='test_trace_on'
+        export SMART_EXECUTE_TRACE=1
+        export SMART_EXECUTE_TRACE_FILE=\"\$SMART_EXECUTE_CONFIG_DIR/trace_on.jsonl\"
+        export OPENAI_API_KEY='sk-testsecretkey1234567890'
+        rm -f \"\$SMART_EXECUTE_TRACE_FILE\"
+        _session_budget_reset
+        _call_llm_provider() { print -r -- '{\"response\":\"{\\\"command\\\":\\\"echo ok\\\"}\",\"debug\":\"Bearer mysecretbearertoken\"}'; }
+        _call_llm_with_fallback 'Authorization: Bearer mysecretbearertoken sk-testsecretkey1234567890' 'command' >/dev/null 2>&1 || exit 91
+        [[ -f \"\$SMART_EXECUTE_TRACE_FILE\" ]] || exit 92
+        LC_ALL=C jq -e '.status == \"ok\" and .provider == \"ollama\" and .mode == \"command\" and (.elapsed_ms >= 0)' \"\$SMART_EXECUTE_TRACE_FILE\" >/dev/null || exit 93
+        ! grep -qE 'sk-testsecretkey1234567890|mysecretbearertoken' \"\$SMART_EXECUTE_TRACE_FILE\" || exit 94
+        echo 'ok'
+    )" "ok"
+
+    test_assert "JSONL trace disabled does not create file" "(
+        export SMART_EXECUTE_SESSION_ID='test_trace_off'
+        export SMART_EXECUTE_TRACE=0
+        export SMART_EXECUTE_TRACE_FILE=\"\$SMART_EXECUTE_CONFIG_DIR/trace_off.jsonl\"
+        rm -f \"\$SMART_EXECUTE_TRACE_FILE\"
+        _session_budget_reset
+        _call_llm_provider() { print -r -- '{\"response\":\"{\\\"command\\\":\\\"echo ok\\\"}\"}'; }
+        _call_llm_with_fallback 'echo ok' 'command' >/dev/null 2>&1 || exit 91
+        [[ ! -f \"\$SMART_EXECUTE_TRACE_FILE\" ]] && echo 'ok' || echo 'created'
+    )" "ok"
+
+    echo ""
     
     # Sonuçları göster
     echo "📊 Test Results"

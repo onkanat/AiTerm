@@ -4,16 +4,17 @@
 
 ### Testing
 
-- **Run all tests**: `./test.sh` or `./test.sh full`
-- **Basic tests only**: `./test.sh basic`
-- **Performance tests**: `./test.sh performance`
-- **Interactive test mode**: `./test.sh interactive`
-- **Single test function**: Use `test_assert`, `test_function_exists`, or `test_file_exists` helpers in test.sh
+- **Run all tests**: `./scripts/test.sh` or `./scripts/test.sh full`
+- **Basic tests only**: `./scripts/test.sh basic`
+- **Performance tests**: `./scripts/test.sh performance`
+- **Interactive test mode**: `./scripts/test.sh interactive`
+- **Single test function**: Use `test_assert`, `test_function_exists`, or `test_file_exists` helpers in `scripts/test.sh`
 
 ### Installation
 
-- **Install**: `./install.sh`
-- **Manual setup**: Source `smart_execute_v2.zsh` in shell rc file, and append `$HOME/.smart_execute/bin` to your `PATH` environment variable.
+- **Install**: `./scripts/install.sh`
+- **Update existing install**: `./scripts/update_install.sh`
+- **Manual setup**: Source `src/core/smart_execute_v2.zsh` in shell rc file, and append `$HOME/.smart_execute/bin` to your `PATH` environment variable.
 - **Verification**: Run `aiterm status` or `se help` to verify the CLI wrapper is successfully linked.
 
 ## Code Style Guidelines
@@ -47,8 +48,11 @@
 
 ### JSON Handling
 
-- Use `jq` for JSON parsing instead of shell built-ins
+- Use `LC_ALL=C jq` and `LC_ALL=C awk` for JSON parsing, numeric formatting, and cost math so decimal points do not break under Turkish locales (`tr_TR.UTF-8`)
 - Validate JSON responses with `_parse_json_safely()`
+- `_parse_provider_response()` exit codes: `0` = extracted field, `1` = empty or provider API error envelope (`{"error": ...}`), `2` = format error (triggers retry / consecutive cutoff)
+- `_call_llm_with_fallback()` exit codes: `0` = ok, `1` = provider/network error, `2` = `LimitsExceeded`, `3` = `FormatError`
+- Persist session counters via `_session_state_file()` (`600` perms) because `_call_llm` runs inside a `$(...)` subshell in `smart_accept_line`
 - Handle API errors gracefully with fallback mechanisms
 
 ### Testing Patterns
@@ -65,3 +69,5 @@
 - Security settings in `security.conf`
 - Blacklist patterns in `blacklist.txt`
 - Language preferences in `SMART_EXECUTE_LANG` (options: `auto`, `tr`, `en`)
+- Session budget & format guard: `MAX_CALLS_PER_SESSION`, `MAX_WALL_TIME_PER_SESSION`, `MAX_COST_PER_SESSION`, `MAX_FORMAT_RETRIES`, `MAX_FORMAT_ERRORS`
+- Opt-in masked JSONL trace: `SMART_EXECUTE_TRACE` (`0` | `1`) and `SMART_EXECUTE_TRACE_FILE`

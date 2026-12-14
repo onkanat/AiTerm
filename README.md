@@ -35,6 +35,9 @@ Smart Execute, çoklu shell desteği olan gelişmiş bir akıllı komut yorumlay
 - **Session Yönetimi:** Oturum zaman aşımı ve güvenlik kontrolleri
 - **Rate Limiting:** API çağrılarını sınırlayarak kötüye kullanımı önler
 - **Audit Loglama:** Detaylı güvenlik ve kullanım logları
+- **Oturum Bütçesi (Budget Guard):** `MAX_CALLS_PER_SESSION=30`, `MAX_WALL_TIME_PER_SESSION=90`, `MAX_COST_PER_SESSION=0` (`0` = sınırsız) ile çağrı/duvar süresi/maliyet sınırı; aşım durumunda temiz `[LimitsExceeded]` çıkışı ve `smart-execute budget` / `budget-reset` yönetimi.
+- **Biçim-Hatası Koruması:** API hata zarfları (`{"error": ...}`) veya bozuk JSON artık ham komut olarak sızmaz; `MAX_FORMAT_RETRIES=2` düzeltmeli yeniden deneme ve `MAX_FORMAT_ERRORS=3` ardışık eşikte `/komut` elle yazma önerisi.
+- **Maskeli JSONL İz Kaydı (`SMART_EXECUTE_TRACE=1`):** Varsayılan kapalı; etkinleştirildiğinde anahtar/token maskeli istek, yanıt, süre ve token bilgisi `trace.jsonl` (`600` izinli) dosyasına yazılır.
 - **API Anahtarı Güvenliği:** API anahtarları kod içinde tutulmaz. Çevre değişkeni (`$GEMINI_API_KEY` vb.) ya da `~/.config/smart_execute/<saglayici>_api_key` (600 izinli) dosyasından okunur; prompt, log ve audit kayıtlarına asla yazılmaz.
 
 ### 🤖 Çoklu LLM Desteği
@@ -87,7 +90,7 @@ Smart Execute, çoklu shell desteği olan gelişmiş bir akıllı komut yorumlay
 
 1. **Depoyu Klonlayın:**
    ```bash
-   git clone https://github.com/user/AiTerm.git
+   git clone https://github.com/onkanat/AiTerm.git
    cd AiTerm
    ```
 
@@ -125,23 +128,25 @@ Smart Execute, çoklu shell desteği olan gelişmiş bir akıllı komut yorumlay
 
 ### Proje Yapısı
 
-```
+```text
 AiTerm/
 ├── src/                          # Ana kaynak kodları
 │   ├── core/                     # Çekirdek modüller
+│   │   ├── aiterm                # Agent dostu CLI wrapper
 │   │   └── smart_execute_v2.zsh  # Ana uygulama
 │   ├── modules/                  # Alt modüller
 │   │   ├── security.zsh          # Güvenlik modülü
-│   │   ├── providers.zsh         # LLM provider'ları
+│   │   ├── providers.zsh         # LLM provider'ları, bütçe, biçim koruması ve iz kaydı
 │   │   ├── cache.zsh             # Cache sistemi
 │   │   ├── cross_shell.zsh       # Cross-shell desteği
 │   │   └── wizard.zsh            # Kurulum sihirbazı
 │   └── experimental/             # Deneysel özellikler
 ├── config/                       # Konfigürasyon dosyaları
-│   ├── security.conf            # Güvenlik ayarları
+│   ├── security.conf            # Güvenlik, bütçe ve iz ayarları
 │   └── blacklist.txt            # Kara liste
 ├── scripts/                      # Script'ler
 │   ├── install.sh               # Kurulum script'i
+│   ├── update_install.sh        # Mevcut kurulumu yedekli güncelleme script'i
 │   └── test.sh                  # Test suite
 ├── docs/                         # Dokümantasyon
 └── data/                         # Veri dosyaları
@@ -206,8 +211,8 @@ aiterm <subcommand> [options] [arguments]
    - **`aiterm run -- <komut> <arg...>`**: Argümanlar olduğu gibi (eval'siz) çalıştırılır; tırnak/boşluk içeren argümanlar için bunu kullanın.
 3. **`aiterm ask "<prompt>"`** (veya `aiterm "<prompt>"`): Doğal dil ile komut önerisi ister.
 4. **`aiterm explain "<command>"`**: Belirtilen komutun ne işe yaradığını açıklar.
-5. **`aiterm status` / `setup` / `logs` / `audit`**: Yapılandırma ve yönetim araçları.
-   - `status`, `setup`, `logs`, `ask`, `explain` TTY olmayan ortamlarda (ajan, CI, pipe) da çalışır.
+5. **`aiterm status` / `setup` / `logs` / `audit` / `budget` / `budget-reset` / `trace`**: Yapılandırma, bütçe ve iz yönetimi araçları.
+   - `status`, `setup`, `logs`, `audit`, `budget`, `budget-reset`, `trace`, `ask`, `explain` TTY olmayan ortamlarda (ajan, CI, pipe) da çalışır.
 
 #### Akıllı Çıktı Kırpma (Context Saving):
 Eğer bir komutun çıktısı limitleri aşarsa, `aiterm run` çıktıyı ortasından kırpar. Ancak kırpılan kısımda hata (`Error`, `Exception`, `Failed` vb.) olup olmadığını kontrol eder. Eğer hata satırları bulunursa bunları özel bir başlık altında (`⚠️ Omitted Output Error Highlights:`) koruyarak çıktıya ekler. Böylece agent hem çıktının başlangıç/bitiş bağlamını görür hem de hata detayını kaçırmaz.
@@ -230,6 +235,28 @@ aiterm ask "masaüstündeki txt dosyalarını bul"
 - `response_format: json_object` yalnız gerçek `api.openai.com` ucunda varsayılan; uyumlu uçlarda `OPENAI_JSON_MODE=true` ile açıkça istenir.
 - Yapılandırmada seçilen `LLM_PROVIDER` artık **önceliklidir** (eskiden basit sorgular sessizce yerel Ollama'ya düşürülüyordu). Karmaşıklığa göre otomatik seçim için `SMART_EXECUTE_AUTO_PROVIDER=true`.
 - Kurulumu repodan tazelemek için: `./scripts/update_install.sh` (yedek alır, dosyaları kopyalar, `aiterm` CLI'ı doğrular).
+
+#### Oturum Bütçesi, Biçim Koruması ve İz Kaydı:
+
+| Parametre | Varsayılan | Açıklama |
+| --- | --- | --- |
+| `MAX_CALLS_PER_SESSION` | `30` | Oturum başına azami LLM çağrı sayısı (`0` = sınırsız) |
+| `MAX_WALL_TIME_PER_SESSION` | `90` | Oturum toplam LLM duvar süresi sınırı (saniye, `0` = sınırsız) |
+| `MAX_COST_PER_SESSION` | `0` | Tahmini USD maliyet sınırı (`0` = sınırsız; `LLM_INPUT_COST_PER_1M` / `LLM_OUTPUT_COST_PER_1M` ile özelleştirilebilir) |
+| `MAX_FORMAT_RETRIES` | `2` | Bozuk JSON yanıtında aynı sağlayıcıya düzeltme yönergesiyle yeniden deneme sayısı |
+| `MAX_FORMAT_ERRORS` | `3` | Ardışık biçim hatası eşiği; aşılınca `/komut` elle yazma önerisiyle durur |
+| `SMART_EXECUTE_TRACE` | `0` | `1` veya `true` iken anahtar maskeli JSONL iz kaydını açar |
+| `SMART_EXECUTE_TRACE_FILE` | `""` | İz dosyası yolu (boşsa `$SMART_EXECUTE_CONFIG_DIR/trace.jsonl`) |
+
+```bash
+# Tek seferlik maskeli JSONL iz kaydıyla sorgu çalıştır
+SMART_EXECUTE_TRACE=1 aiterm ask "son 24 saatte değişen .zsh dosyalarını bul"
+
+# Oturum bütçesini görüntüle, sıfırla ve son iz kayıtlarını incele
+aiterm budget
+aiterm budget-reset
+aiterm trace
+```
 
 ---
 

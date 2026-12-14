@@ -2,6 +2,8 @@
 # Smart Execute Multi-LLM Provider Module
 # Bu dosya çoklu LLM sağlayıcı desteğini içerir
 
+zmodload zsh/datetime 2>/dev/null || true
+
 # --- Sağlayıcı sabitleri -----------------------------------------------------
 typeset -gA LLM_PROVIDERS=(
     "ollama"         "http://localhost:11434/api/generate"
@@ -234,7 +236,9 @@ _call_ollama() {
         --arg prompt "$full_prompt" \
         '{model: $model, prompt: $prompt, stream: false, format: "json"}') || return 1
 
-    curl ${=SMART_EXECUTE_CURL_OPTS} -s --max-time "$LLM_TIMEOUT" -X POST "$url" \
+    local timeout_sec
+    timeout_sec=$(_effective_llm_timeout)
+    curl ${=SMART_EXECUTE_CURL_OPTS} -s --max-time "$timeout_sec" -X POST "$url" \
         -H "Content-Type: application/json" \
         -d "$json_payload"
 }
@@ -269,7 +273,9 @@ _call_openai() {
         '{model: $model, messages: [{role: "user", content: $prompt}], temperature: 0.1}
          + (if $jsonmode then {response_format: {type: "json_object"}} else {} end)') || return 1
 
-    curl ${=SMART_EXECUTE_CURL_OPTS} -s --max-time "$LLM_TIMEOUT" -X POST "$url" \
+    local timeout_sec
+    timeout_sec=$(_effective_llm_timeout)
+    curl ${=SMART_EXECUTE_CURL_OPTS} -s --max-time "$timeout_sec" -X POST "$url" \
         -H "Content-Type: application/json" \
         -H "Authorization: Bearer ${key}" \
         -d "$json_payload"
@@ -294,7 +300,9 @@ _call_anthropic() {
         '{model: $model, max_tokens: 1024, temperature: 0.1,
           messages: [{role: "user", content: $prompt}]}') || return 1
 
-    curl ${=SMART_EXECUTE_CURL_OPTS} -s --max-time "$LLM_TIMEOUT" -X POST "$(_anthropic_url)" \
+    local timeout_sec
+    timeout_sec=$(_effective_llm_timeout)
+    curl ${=SMART_EXECUTE_CURL_OPTS} -s --max-time "$timeout_sec" -X POST "$(_anthropic_url)" \
         -H "Content-Type: application/json" \
         -H "x-api-key: ${key}" \
         -H "anthropic-version: 2023-06-01" \
@@ -319,11 +327,289 @@ _call_gemini() {
         '{contents: [{parts: [{text: $prompt}]}],
           generationConfig: {response_mime_type: "application/json", temperature: 0.1}}') || return 1
 
-    curl ${=SMART_EXECUTE_CURL_OPTS} -s --max-time "$LLM_TIMEOUT" -X POST \
+    local timeout_sec
+    timeout_sec=$(_effective_llm_timeout)
+    curl ${=SMART_EXECUTE_CURL_OPTS} -s --max-time "$timeout_sec" -X POST \
         "${LLM_PROVIDERS[gemini]}/${LLM_MODELS[gemini]}:generateContent" \
         -H "Content-Type: application/json" \
         -H "x-goog-api-key: ${key}" \
         -d "$json_payload"
+}
+
+# --- Oturum bütçesi, biçim-hatası eşiği ve JSONL iz kaydı ---------------------
+
+_now_ms() {
+    if [[ -n "${EPOCHREALTIME:-}" ]]; then
+        LC_ALL=C awk -v t="$EPOCHREALTIME" 'BEGIN { printf "%.0f\n", t * 1000 }'
+    else
+        echo "$(date +%s)000"
+    fi
+}
+
+# smart_accept_line içinde _call_llm $(...) alt kabuğunda çalışır; oturum
+# sayaçları bellekte kaybolmasın diye dosya tabanlı tutulur (zsh'de $$ ana
+# kabuk PID'sini korur).
+_session_state_file() {
+    local dir="${SMART_EXECUTE_CONFIG_DIR:-$HOME/.config/smart_execute}"
+    echo "${dir}/.session_state_${SMART_EXECUTE_SESSION_ID:-$$}"
+}
+
+_session_state_read() {
+    local f
+    f=$(_session_state_file)
+    if [[ -f "$f" ]]; then
+        local calls cost wall fmt_err
+        read -r calls cost wall fmt_err < "$f" 2>/dev/null || true
+        echo "${calls:-0} ${cost:-0.000000} ${wall:-0} ${fmt_err:-0}"
+    else
+        echo "0 0.000000 0 0"
+    fi
+}
+
+_session_state_write() {
+    local calls="${1:-0}"
+    local cost="${2:-0.000000}"
+    local wall="${3:-0}"
+    local fmt_err="${4:-0}"
+    local f
+    f=$(_session_state_file)
+    local dir="${f:h}"
+    [[ -d "$dir" ]] || mkdir -p "$dir" 2>/dev/null
+    ( umask 077; print -r -- "$calls $cost $wall $fmt_err" > "$f" )
+    chmod 600 "$f" 2>/dev/null || true
+}
+
+_session_budget_reset() {
+    local f
+    f=$(_session_state_file)
+    rm -f "$f"
+}
+
+_session_budget_status() {
+    local calls cost wall fmt_err
+    read -r calls cost wall fmt_err <<< "$(_session_state_read)"
+    local wall_s
+    wall_s=$(LC_ALL=C awk -v w="$wall" 'BEGIN { printf "%.2f", w / 1000 }')
+    echo "Session Budget:"
+    echo "  Calls:         ${calls} / ${MAX_CALLS_PER_SESSION:-30} (0=unlimited)"
+    echo "  Wall Time:     ${wall_s}s / ${MAX_WALL_TIME_PER_SESSION:-90}s (0=unlimited)"
+    echo "  Est. Cost:     \$${cost} / \$${MAX_COST_PER_SESSION:-0} (0=unlimited)"
+    echo "  Format Errors: ${fmt_err} / ${MAX_FORMAT_ERRORS:-3} (consecutive)"
+}
+
+_extract_usage_tokens() {
+    local provider="$1"
+    local raw_response="$2"
+    [[ -z "$raw_response" ]] && { echo "0 0"; return 0; }
+
+    local counts=""
+    case "$provider" in
+        "ollama"|"ollama_remote")
+            counts=$(print -r -- "$raw_response" | LC_ALL=C jq -r '[(.prompt_eval_count // 0), (.eval_count // 0)] | @tsv' 2>/dev/null)
+            ;;
+        "openai")
+            counts=$(print -r -- "$raw_response" | LC_ALL=C jq -r '[(.usage.prompt_tokens // 0), (.usage.completion_tokens // 0)] | @tsv' 2>/dev/null)
+            ;;
+        "anthropic")
+            counts=$(print -r -- "$raw_response" | LC_ALL=C jq -r '[(.usage.input_tokens // 0), (.usage.output_tokens // 0)] | @tsv' 2>/dev/null)
+            ;;
+        "gemini")
+            counts=$(print -r -- "$raw_response" | LC_ALL=C jq -r '[(.usageMetadata.promptTokenCount // 0), (.usageMetadata.candidatesTokenCount // 0)] | @tsv' 2>/dev/null)
+            ;;
+    esac
+
+    if [[ -n "$counts" ]]; then
+        local tin tout
+        read -r tin tout <<< "$counts"
+        [[ "$tin" == <-> ]] || tin=0
+        [[ "$tout" == <-> ]] || tout=0
+        echo "$tin $tout"
+    else
+        echo "0 0"
+    fi
+}
+
+_estimate_call_cost() {
+    local provider="$1"
+    local model="$2"
+    local in_tokens="${3:-0}"
+    local out_tokens="${4:-0}"
+
+    if [[ "$provider" == "ollama" || "$provider" == "ollama_remote" ]]; then
+        echo "0.000000"
+        return 0
+    fi
+
+    local in_rate="${LLM_INPUT_COST_PER_1M:-}"
+    local out_rate="${LLM_OUTPUT_COST_PER_1M:-}"
+
+    if [[ -z "$in_rate" || -z "$out_rate" ]]; then
+        case "$provider" in
+            "openai")
+                if [[ "$model" == *gpt-4o-mini* || "$model" == *mini* ]]; then
+                    in_rate="0.15"; out_rate="0.60"
+                else
+                    in_rate="2.50"; out_rate="10.00"
+                fi
+                ;;
+            "anthropic")
+                if [[ "$model" == *haiku* ]]; then
+                    in_rate="0.80"; out_rate="4.00"
+                else
+                    in_rate="3.00"; out_rate="15.00"
+                fi
+                ;;
+            "gemini")
+                if [[ "$model" == *flash* ]]; then
+                    in_rate="0.15"; out_rate="0.60"
+                else
+                    in_rate="1.25"; out_rate="10.00"
+                fi
+                ;;
+            *)
+                in_rate="0"; out_rate="0"
+                ;;
+        esac
+    fi
+
+    LC_ALL=C awk -v tin="$in_tokens" -v tout="$out_tokens" -v ir="$in_rate" -v orate="$out_rate" \
+        'BEGIN { printf "%.6f\n", (tin * ir + tout * orate) / 1000000.0 }'
+}
+
+_effective_llm_timeout() {
+    local base="${LLM_TIMEOUT:-60}"
+    local max_wall="${MAX_WALL_TIME_PER_SESSION:-90}"
+    if (( max_wall > 0 )); then
+        local calls cost wall fmt_err
+        read -r calls cost wall fmt_err <<< "$(_session_state_read)"
+        local rem_ms=$(( max_wall * 1000 - wall ))
+        local rem_s=$(( (rem_ms + 999) / 1000 ))
+        (( rem_s < 1 )) && rem_s=1
+        (( rem_s < base )) && base=$rem_s
+    fi
+    echo "$base"
+}
+
+_record_session_usage() {
+    local added_calls="${1:-0}"
+    local added_cost="${2:-0}"
+    local added_wall_ms="${3:-0}"
+    local fmt_action="${4:-keep}"
+
+    local calls cost wall fmt_err
+    read -r calls cost wall fmt_err <<< "$(_session_state_read)"
+
+    (( calls += added_calls ))
+    (( wall += added_wall_ms ))
+    cost=$(LC_ALL=C awk -v c="$cost" -v a="$added_cost" 'BEGIN { printf "%.6f", c + a }')
+
+    case "$fmt_action" in
+        "reset") fmt_err=0 ;;
+        "inc")   (( fmt_err += 1 )) ;;
+        *)       ;;
+    esac
+
+    _session_state_write "$calls" "$cost" "$wall" "$fmt_err"
+}
+
+_mask_secrets() {
+    local text="$1"
+    [[ -z "$text" ]] && return 0
+
+    local key_var key_val
+    for key_var in OPENAI_API_KEY ANTHROPIC_API_KEY GEMINI_API_KEY; do
+        key_val="${(P)key_var:-}"
+        if [[ -n "$key_val" ]]; then
+            text="${text//$key_val/[MASKED_KEY]}"
+        fi
+    done
+
+    print -r -- "$text" | perl -pe '
+        s/Bearer\s+[A-Za-z0-9._-]+/Bearer [MASKED_TOKEN]/gi;
+        s/sk-ant-[A-Za-z0-9_-]{12,}/[MASKED_KEY]/g;
+        s/sk-[A-Za-z0-9_-]{12,}/[MASKED_KEY]/g;
+        s/AIza[A-Za-z0-9_-]{20,}/[MASKED_KEY]/g;
+        s/ghp_[A-Za-z0-9]{20,}/[MASKED_TOKEN]/g;
+        s/xox[baprs]-[A-Za-z0-9-]+/[MASKED_TOKEN]/g;
+    ' 2>/dev/null
+}
+
+_trace_log() {
+    [[ "${SMART_EXECUTE_TRACE:-0}" == "1" || "${SMART_EXECUTE_TRACE:-0}" == "true" ]] || return 0
+
+    local provider="${1:-}"
+    local model="${2:-}"
+    local mode="${3:-}"
+    local attempt="${4:-0}"
+    local status_str="${5:-}"
+    local elapsed_ms="${6:-0}"
+    local tokens_in="${7:-0}"
+    local tokens_out="${8:-0}"
+    local cost_usd="${9:-0}"
+    local prompt="${10:-}"
+    local raw_response="${11:-}"
+    local parsed="${12:-}"
+
+    local trace_file="${SMART_EXECUTE_TRACE_FILE:-${SMART_EXECUTE_CONFIG_DIR:-$HOME/.config/smart_execute}/trace.jsonl}"
+    local trace_dir="${trace_file:h}"
+    [[ -d "$trace_dir" ]] || mkdir -p "$trace_dir" 2>/dev/null
+    [[ -f "$trace_file" ]] || ( umask 077; : > "$trace_file" )
+    chmod 600 "$trace_file" 2>/dev/null || true
+
+    local masked_prompt masked_raw masked_parsed
+    masked_prompt=$(_mask_secrets "$prompt")
+    masked_raw=$(_mask_secrets "${raw_response:0:4000}")
+    masked_parsed=$(_mask_secrets "$parsed")
+
+    local ts sid
+    ts=$(date -u '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || date '+%Y-%m-%d %H:%M:%S')
+    sid="${SMART_EXECUTE_SESSION_ID:-$$}"
+
+    LC_ALL=C jq -cn \
+        --arg ts "$ts" \
+        --arg sid "$sid" \
+        --arg provider "$provider" \
+        --arg model "$model" \
+        --arg mode "$mode" \
+        --argjson attempt "${attempt:-0}" \
+        --arg status "$status_str" \
+        --argjson elapsed_ms "${elapsed_ms:-0}" \
+        --argjson tokens_in "${tokens_in:-0}" \
+        --argjson tokens_out "${tokens_out:-0}" \
+        --arg cost_usd "${cost_usd:-0.000000}" \
+        --arg prompt "$masked_prompt" \
+        --arg raw_response "$masked_raw" \
+        --arg parsed "$masked_parsed" \
+        '{ts: $ts, session_id: $sid, provider: $provider, model: $model, mode: $mode, attempt: $attempt, status: $status, elapsed_ms: $elapsed_ms, tokens_in: $tokens_in, tokens_out: $tokens_out, cost_usd: ($cost_usd|tonumber), prompt: $prompt, raw_response: $raw_response, parsed: $parsed}' \
+        >> "$trace_file" 2>/dev/null
+}
+
+_check_session_budget() {
+    local calls cost wall fmt_err
+    read -r calls cost wall fmt_err <<< "$(_session_state_read)"
+
+    local max_calls="${MAX_CALLS_PER_SESSION:-30}"
+    local max_wall="${MAX_WALL_TIME_PER_SESSION:-90}"
+    local max_cost="${MAX_COST_PER_SESSION:-0}"
+    local reason=""
+
+    if (( max_calls > 0 && calls >= max_calls )); then
+        reason="çağrı limiti (${calls}/${max_calls})"
+    elif (( max_wall > 0 && wall >= max_wall * 1000 )); then
+        local wall_s
+        wall_s=$(LC_ALL=C awk -v w="$wall" 'BEGIN { printf "%.1f", w / 1000 }')
+        reason="duvar süresi limiti (${wall_s}s/${max_wall}s)"
+    elif LC_ALL=C awk -v c="$cost" -v lim="$max_cost" 'BEGIN { exit !(lim > 0 && c >= lim) }'; then
+        reason="maliyet limiti (\$${cost}/\$${max_cost})"
+    fi
+
+    if [[ -n "$reason" ]]; then
+        echo -e "\n\e[31m⛔ [LimitsExceeded] Oturum bütçesi aşıldı: ${reason}. Sıfırlamak için: smart-execute budget-reset\e[0m" >&2
+        _audit_log "BUDGET" "LIMITS_EXCEEDED" "$reason"
+        _trace_log "" "" "" 0 "limits_exceeded" 0 0 0 "$cost" "" "$reason" ""
+        return 2
+    fi
+    return 0
 }
 
 # --- Fallback zinciri --------------------------------------------------------
@@ -332,40 +618,116 @@ _call_llm_with_fallback() {
     local mode="$2"
     local primary_provider=$(_select_best_provider "$prompt")
 
+    _check_session_budget || return $?
+
+    local calls cost wall fmt_err
+    read -r calls cost wall fmt_err <<< "$(_session_state_read)"
+    local max_fmt_errors="${MAX_FORMAT_ERRORS:-3}"
+    if (( max_fmt_errors > 0 && fmt_err >= max_fmt_errors )); then
+        echo -e "\n\e[31m❌ Ardışık biçim hatası eşiği aşıldı (${fmt_err}/${max_fmt_errors}). Komutu elle yazmanız önerilir (örn: /komut) veya 'smart-execute budget-reset' ile sıfırlayın.\e[0m" >&2
+        _audit_log "LLM" "FORMAT_ERROR_LIMIT" "Consecutive: $fmt_err/$max_fmt_errors"
+        return 3
+    fi
+
     print -n $'\n\e[2m🧠 LLM düşünüyor...\e[0m' >&2
 
-    # Sırasıyla dene: Primary -> yerel Ollama -> (yalnız yapılandırılmışsa) uzak Ollama
-    local -a providers_to_try=("$primary_provider" "ollama")
-    _ollama_remote_url >/dev/null 2>&1 && providers_to_try+=("ollama_remote")
+    # Sırasıyla dene (tekilleştirilmiş): Primary -> yerel Ollama -> (yalnız yapılandırılmışsa) uzak Ollama
+    local -a providers_to_try=("$primary_provider")
+    [[ "$primary_provider" != "ollama" ]] && providers_to_try+=("ollama")
+    if _ollama_remote_url >/dev/null 2>&1 && [[ "$primary_provider" != "ollama_remote" ]]; then
+        providers_to_try+=("ollama_remote")
+    fi
 
-    local provider raw_response response
+    local -i max_retries="${MAX_FORMAT_RETRIES:-2}"
+    (( max_retries < 1 )) && max_retries=1
+    local saw_format_error="false"
+
+    local provider attempt attempt_prompt raw_response response parse_rc
+    local t0 t1 elapsed_ms tokens_in tokens_out call_cost model_name
     for provider in "${providers_to_try[@]}"; do
         [[ -z "$provider" ]] && continue
+        _refresh_model_map
+        model_name="${LLM_MODELS[$provider]:-${LLM_MODEL:-unknown}}"
 
-        _audit_log "LLM" "TRYING_PROVIDER" "Provider: $provider"
-        raw_response=$(_call_llm_provider "$provider" "$prompt" "$mode")
-
-        if [[ -n "$raw_response" ]]; then
-            response=$(_parse_provider_response "$provider" "$raw_response" "$mode")
-            if [[ -n "$response" && "$response" != "null" ]]; then
+        for (( attempt = 1; attempt <= max_retries; attempt++ )); do
+            if ! _check_session_budget; then
                 printf '\r\e[K' >&2
-                echo "$response"
-                return 0
+                return 2
             fi
-        fi
-        _audit_log "LLM" "PROVIDER_FAILED" "Provider: $provider | raw: $(print -r -- "$raw_response" | head -c 200)"
+
+            attempt_prompt="$prompt"
+            if (( attempt > 1 )); then
+                attempt_prompt="${prompt}"$'\n'"[FORMAT HATASI: Yanıtın geçerli JSON değildi. SADECE tek satır {\"${mode}\":\"...\"} JSON nesnesi döndür.]"
+            fi
+
+            _audit_log "LLM" "TRYING_PROVIDER" "Provider: $provider | attempt: $attempt/$max_retries"
+            t0=$(_now_ms)
+            raw_response=$(_call_llm_provider "$provider" "$attempt_prompt" "$mode")
+            t1=$(_now_ms)
+            elapsed_ms=$(( t1 - t0 ))
+            (( elapsed_ms < 0 )) && elapsed_ms=0
+
+            read -r tokens_in tokens_out <<< "$(_extract_usage_tokens "$provider" "$raw_response")"
+            call_cost=$(_estimate_call_cost "$provider" "$model_name" "$tokens_in" "$tokens_out")
+
+            if [[ -z "$raw_response" ]]; then
+                _record_session_usage 1 "$call_cost" "$elapsed_ms" "keep"
+                _trace_log "$provider" "$model_name" "$mode" "$attempt" "provider_error" "$elapsed_ms" "$tokens_in" "$tokens_out" "$call_cost" "$attempt_prompt" "" ""
+                _audit_log "LLM" "PROVIDER_FAILED" "Provider: $provider | empty response"
+                break
+            fi
+
+            response=$(_parse_provider_response "$provider" "$raw_response" "$mode")
+            parse_rc=$?
+
+            if [[ $parse_rc -eq 0 && -n "$response" && "$response" != "null" ]]; then
+                _record_session_usage 1 "$call_cost" "$elapsed_ms" "reset"
+                _trace_log "$provider" "$model_name" "$mode" "$attempt" "ok" "$elapsed_ms" "$tokens_in" "$tokens_out" "$call_cost" "$attempt_prompt" "$raw_response" "$response"
+                printf '\r\e[K' >&2
+                print -r -- "$response"
+                return 0
+            elif [[ $parse_rc -eq 2 ]]; then
+                saw_format_error="true"
+                _record_session_usage 1 "$call_cost" "$elapsed_ms" "inc"
+                read -r calls cost wall fmt_err <<< "$(_session_state_read)"
+                _trace_log "$provider" "$model_name" "$mode" "$attempt" "format_error" "$elapsed_ms" "$tokens_in" "$tokens_out" "$call_cost" "$attempt_prompt" "$raw_response" ""
+                _audit_log "LLM" "FORMAT_ERROR" "Provider: $provider | attempt: $attempt/$max_retries | consecutive: $fmt_err"
+                if (( max_fmt_errors > 0 && fmt_err >= max_fmt_errors )); then
+                    printf '\r\e[K' >&2
+                    echo -e "\n\e[31m❌ Ardışık biçim hatası eşiği aşıldı (${fmt_err}/${max_fmt_errors}). Komutu elle yazmanız önerilir (örn: /komut) veya 'smart-execute budget-reset' ile sıfırlayın.\e[0m" >&2
+                    return 3
+                fi
+            else
+                _record_session_usage 1 "$call_cost" "$elapsed_ms" "keep"
+                _trace_log "$provider" "$model_name" "$mode" "$attempt" "provider_error" "$elapsed_ms" "$tokens_in" "$tokens_out" "$call_cost" "$attempt_prompt" "$raw_response" ""
+                _audit_log "LLM" "PROVIDER_FAILED" "Provider: $provider | raw: $(print -r -- "$raw_response" | head -c 200)"
+                break
+            fi
+        done
     done
 
     printf '\r\e[K' >&2
+    if [[ "$saw_format_error" == "true" ]]; then
+        echo -e "\n\e[31m❌ Hata: LLM geçerli JSON üretemedi (${max_retries} deneme). Komutu elle yazmanız önerilir (örn: /komut).\e[0m" >&2
+        return 3
+    fi
     return 1
 }
 
 # --- Yanıt ayrıştırma --------------------------------------------------------
+# Çıkış kodları: 0=başarılı, 1=sağlayıcı/API hata zarfı veya boş, 2=biçim hatası
 _parse_provider_response() {
     local provider="$1"
     local raw_response="$2"
     local mode="$3"
     local parsed_text=""
+
+    [[ -z "$raw_response" ]] && return 1
+
+    # Sağlayıcı API hata zarfı (örn. {"error": {...}}) asla komut olarak dönmemeli
+    if print -r -- "$raw_response" | jq -e 'type == "object" and has("error")' >/dev/null 2>&1; then
+        return 1
+    fi
 
     case "$provider" in
         "gemini")
@@ -394,11 +756,11 @@ _parse_provider_response() {
 
     local extracted
     extracted=$(_extract_json_field "$parsed_text" "$mode")
-    if [[ -n "$extracted" ]]; then
-        echo "$extracted"
-    else
-        echo "$parsed_text"
+    if [[ -n "$extracted" && "$extracted" != "null" ]]; then
+        print -r -- "$extracted"
+        return 0
     fi
+    return 2
 }
 
 _refresh_model_map

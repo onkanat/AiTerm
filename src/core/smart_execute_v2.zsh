@@ -134,6 +134,13 @@ LLM_TIMEOUT=60
 LLM_PROVIDER="ollama"
 FALLBACK_PROVIDER="ollama"
 SMART_EXECUTE_LANG="auto"
+MAX_CALLS_PER_SESSION=30
+MAX_WALL_TIME_PER_SESSION=90
+MAX_COST_PER_SESSION=0
+MAX_FORMAT_RETRIES=2
+MAX_FORMAT_ERRORS=3
+SMART_EXECUTE_TRACE=0
+SMART_EXECUTE_TRACE_FILE=""
 
 # Agent Context Protection defaults
 AITERM_MAX_LINES=200
@@ -569,7 +576,11 @@ _call_llm() {
         curl_exit_code=$?
         echo -ne "\r\e[K" >&2
     fi
-    if [[ $curl_exit_code -ne 0 ]]; then
+    if [[ $curl_exit_code -eq 2 ]]; then
+        return 2
+    elif [[ $curl_exit_code -eq 3 ]]; then
+        return 3
+    elif [[ $curl_exit_code -ne 0 ]]; then
         echo -e "\n\e[31m❌ Hata: LLM API'sine bağlanılamadı (curl çıkış kodu: $curl_exit_code).\e[0m" >&2
         _smart_log "LLM_CONNECTION_ERROR" "curl exit code: $curl_exit_code"
         return 1
@@ -937,6 +948,29 @@ smart_execute_command() {
         "audit")
             [[ -f "$AUDIT_LOG" ]] && tail -n 20 "$AUDIT_LOG" || echo "Audit log dosyası bulunamadı"
             ;;
+        "budget")
+            if [[ "$(whence -w _session_budget_status 2>/dev/null)" == *function* ]]; then
+                _session_budget_status
+            else
+                echo "Providers modülü yüklü değil"
+            fi
+            ;;
+        "budget-reset")
+            if [[ "$(whence -w _session_budget_reset 2>/dev/null)" == *function* ]]; then
+                _session_budget_reset
+                echo "✅ Oturum bütçesi ve biçim-hatası sayacı sıfırlandı."
+            else
+                echo "Providers modülü yüklü değil"
+            fi
+            ;;
+        "trace")
+            local trace_file="${SMART_EXECUTE_TRACE_FILE:-$SMART_EXECUTE_CONFIG_DIR/trace.jsonl}"
+            if [[ -f "$trace_file" ]]; then
+                tail -n 10 "$trace_file"
+            else
+                echo "İz dosyası bulunamadı: $trace_file (etkinleştirmek için: SMART_EXECUTE_TRACE=1)"
+            fi
+            ;;
         "status")
             echo "Smart Execute Status:"
             echo "  Config Dir: $SMART_EXECUTE_CONFIG_DIR"
@@ -945,11 +979,18 @@ smart_execute_command() {
             echo "  Cache: ${ENABLE_CACHE:-true}"
             echo "  Audit Log: ${ENABLE_AUDIT_LOG:-true}"
             echo "  Anomaly Detection: ${ENABLE_ANOMALY_DETECTION:-true}"
+            echo "  Trace: ${SMART_EXECUTE_TRACE:-0}"
+            if [[ "$(whence -w _session_budget_status 2>/dev/null)" == *function* ]]; then
+                _session_budget_status | sed 's/^/  /'
+            fi
             ;;
         "help"|*)
             echo "Smart Execute Komutları:"
             echo "  smart-execute setup     - Kurulum sihirbazını çalıştır"
             echo "  smart-execute status    - Durum bilgisi göster"
+            echo "  smart-execute budget    - Oturum bütçesi ve biçim-hatası durumunu göster"
+            echo "  smart-execute budget-reset - Oturum bütçe/hata sayaçlarını sıfırla"
+            echo "  smart-execute trace     - Son JSONL iz kayıtlarını göster"
             echo "  smart-execute logs      - Son logları göster"
             echo "  smart-execute audit     - Audit loglarını göster"
             echo "  smart-execute cache-stats - Cache istatistikleri"
