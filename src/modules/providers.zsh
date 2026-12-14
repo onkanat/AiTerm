@@ -351,7 +351,7 @@ _now_ms() {
 # kabuk PID'sini korur).
 _session_state_file() {
     local dir="${SMART_EXECUTE_CONFIG_DIR:-$HOME/.config/smart_execute}"
-    echo "${dir}/.session_state_${SMART_EXECUTE_SESSION_ID:-$$}"
+    echo "${dir}/.session_state_${SMART_EXECUTE_SESSION_ID:-${PPID:-$$}}"
 }
 
 _session_state_read() {
@@ -563,7 +563,7 @@ _trace_log() {
 
     local ts sid
     ts=$(date -u '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || date '+%Y-%m-%d %H:%M:%S')
-    sid="${SMART_EXECUTE_SESSION_ID:-$$}"
+    sid="${SMART_EXECUTE_SESSION_ID:-${PPID:-$$}}"
 
     LC_ALL=C jq -cn \
         --arg ts "$ts" \

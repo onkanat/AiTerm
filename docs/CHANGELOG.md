@@ -1,5 +1,16 @@
 # Changelog - Smart Execute v2.0
 
+## v2.0.6 - Env Önceliği ve CLI Oturum Bütçesi Düzeltmeleri (2026-12-14)
+
+### 🔧 Düzeltmeler
+* **Env değişkenleri artık etkili:** `MAX_CALLS_PER_SESSION`, `MAX_WALL_TIME_PER_SESSION`, `MAX_COST_PER_SESSION`, `MAX_FORMAT_RETRIES`, `MAX_FORMAT_ERRORS`, `SMART_EXECUTE_TRACE` ve `SMART_EXECUTE_TRACE_FILE` hem çekirdek varsayılanlarında hem `config/security.conf` içinde `${VAR:-varsayılan}` biçiminde atanır. Önceki koşulsuz atama, README'de belgelenen `SMART_EXECUTE_TRACE=1 aiterm ask …` kullanımını sessizce etkisiz bırakıyordu. Öncelik sırası: **config > env > varsayılan**.
+* **CLI'da oturum bütçesi artık birikiyor:** oturum kimliği `$$` yerine `${SMART_EXECUTE_SESSION_ID:-${PPID:-$$}}` olarak hesaplanır. `aiterm ask` her çağrıda yeni PID aldığı için sayaç sıfırlanıyor, bütçe yalnız interaktif kabukta işliyordu; artık aynı terminalden ardışık çağrılar sayacı paylaşır (limitte `[LimitsExceeded]`, çıkış kodu `2`).
+
+### 🧪 Testler
+* `scripts/test.sh basic` **47/47 PASS**. Ek olarak sahte OpenAI ucuyla uçtan uca doğrulandı: iz kaydı + maskeleme, biçim yeniden deneme, eşik (`çıkış 3`), bütçe (`çıkış 2`) ve `budget-reset`.
+
+---
+
 ## v2.0.5 - Oturum Bütçesi, Biçim-Hatası Koruması ve JSONL İz Kaydı (2026-12-14)
 
 ### 🚀 Yeni Özellikler
