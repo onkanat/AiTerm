@@ -208,6 +208,8 @@ _azure_openai_url() {
     fi
 
     [[ -z "${AZURE_OPENAI_DEPLOYMENT:-}" ]] && return 1
+    ep="${ep%/openai}"
+    ep="${ep%/}"
     echo "${ep}/openai/deployments/${AZURE_OPENAI_DEPLOYMENT}/chat/completions?api-version=${ver}"
 }
 
@@ -578,17 +580,42 @@ _mask_secrets() {
     local text="$1"
     [[ -z "$text" ]] && return 0
 
-    local key_var key_val
-    for key_var in OPENAI_API_KEY AZURE_OPENAI_API_KEY ANTHROPIC_API_KEY GEMINI_API_KEY; do
+    local -a secret_vals=()
+    local pair key_var key_file key_val
+    for pair in \
+        "OPENAI_API_KEY:openai_api_key" \
+        "AZURE_OPENAI_API_KEY:azure_api_key" \
+        "ANTHROPIC_API_KEY:anthropic_api_key" \
+        "GEMINI_API_KEY:gemini_api_key"; do
+        key_var="${pair%%:*}"
+        key_file="${pair#*:}"
         key_val="${(P)key_var:-}"
-        if [[ -n "$key_val" ]]; then
-            text="${text//$key_val/[MASKED_KEY]}"
+        key_val="${key_val%$'\r'}"
+        key_val="${key_val%$'\n'}"
+        [[ -n "$key_val" ]] && secret_vals+=("$key_val")
+
+        if [[ -n "${SMART_EXECUTE_CONFIG_DIR:-}" && -f "$SMART_EXECUTE_CONFIG_DIR/$key_file" ]]; then
+            key_val=$(<"$SMART_EXECUTE_CONFIG_DIR/$key_file")
+            key_val="${key_val%$'\r'}"
+            key_val="${key_val%$'\n'}"
+            [[ -n "$key_val" ]] && secret_vals+=("$key_val")
         fi
     done
 
+    if [[ -n "${SMART_EXECUTE_CONFIG_DIR:-}" && -f "$SMART_EXECUTE_CONFIG_DIR/api_key" ]]; then
+        key_val=$(<"$SMART_EXECUTE_CONFIG_DIR/api_key")
+        key_val="${key_val%$'\r'}"
+        key_val="${key_val%$'\n'}"
+        (( ${#key_val} >= 8 )) && secret_vals+=("$key_val")
+    fi
+
+    for key_val in "${secret_vals[@]}"; do
+        text="${text//${(b)key_val}/[MASKED_KEY]}"
+    done
+
     print -r -- "$text" | perl -pe '
-        s/Bearer\s+[A-Za-z0-9._-]+/Bearer [MASKED_TOKEN]/gi;
-        s/api-key:\s*[A-Za-z0-9._-]+/api-key: [MASKED_KEY]/gi;
+        s/Bearer\s+[A-Za-z0-9._~+\/=-]+/Bearer [MASKED_TOKEN]/gi;
+        s/((?:api-key|x-api-key|x-goog-api-key)):\s*[A-Za-z0-9._~+\/=-]+/$1: [MASKED_KEY]/gi;
         s/sk-ant-[A-Za-z0-9_-]{12,}/[MASKED_KEY]/g;
         s/sk-[A-Za-z0-9_-]{12,}/[MASKED_KEY]/g;
         s/AIza[A-Za-z0-9_-]{20,}/[MASKED_KEY]/g;
@@ -667,7 +694,12 @@ _check_session_budget() {
     fi
 
     if [[ -n "$reason" ]]; then
-        echo -e "\n\e[31m⛔ [LimitsExceeded] Oturum bütçesi aşıldı: ${reason}. Sıfırlamak için: smart-execute budget-reset\e[0m" >&2
+        local c_red="" c_reset=""
+        if [[ -z "${NO_COLOR:-}" ]]; then
+            c_red=$'\e[31m'; c_reset=$'\e[0m'
+        fi
+        print -r -- "" >&2
+        print -r -- "${c_red}⛔ [LimitsExceeded] Oturum bütçesi aşıldı: ${reason}. Sıfırlamak için: smart-execute budget-reset${c_reset}" >&2
         _audit_log "BUDGET" "LIMITS_EXCEEDED" "$reason"
         _trace_log "" "" "" 0 "limits_exceeded" 0 0 0 "$cost" "" "$reason" ""
         return 2
@@ -686,8 +718,13 @@ _call_llm_with_fallback() {
     local calls cost wall fmt_err
     read -r calls cost wall fmt_err <<< "$(_session_state_read)"
     local max_fmt_errors="${MAX_FORMAT_ERRORS:-3}"
+    local c_red="" c_reset=""
+    if [[ -z "${NO_COLOR:-}" ]]; then
+        c_red=$'\e[31m'; c_reset=$'\e[0m'
+    fi
     if (( max_fmt_errors > 0 && fmt_err >= max_fmt_errors )); then
-        echo -e "\n\e[31m❌ Ardışık biçim hatası eşiği aşıldı (${fmt_err}/${max_fmt_errors}). Komutu elle yazmanız önerilir (örn: /komut) veya 'smart-execute budget-reset' ile sıfırlayın.\e[0m" >&2
+        print -r -- "" >&2
+        print -r -- "${c_red}❌ Ardışık biçim hatası eşiği aşıldı (${fmt_err}/${max_fmt_errors}). Komutu elle yazmanız önerilir (örn: /komut) veya 'smart-execute budget-reset' ile sıfırlayın.${c_reset}" >&2
         _audit_log "LLM" "FORMAT_ERROR_LIMIT" "Consecutive: $fmt_err/$max_fmt_errors"
         return 3
     fi
@@ -712,7 +749,7 @@ _call_llm_with_fallback() {
     local saw_format_error="false"
 
     local provider attempt attempt_prompt raw_response response parse_rc
-    local t0 t1 elapsed_ms tokens_in tokens_out call_cost model_name
+    local t0 t1 elapsed_ms tokens_in tokens_out call_cost model_name cost_model resp_model
     for provider in "${providers_to_try[@]}"; do
         [[ -z "$provider" ]] && continue
         _refresh_model_map
@@ -736,12 +773,22 @@ _call_llm_with_fallback() {
             elapsed_ms=$(( t1 - t0 ))
             (( elapsed_ms < 0 )) && elapsed_ms=0
 
+            cost_model="$model_name"
+            if [[ "$provider" == "azure" || "$provider" == "openai" ]]; then
+                resp_model=$(print -r -- "$raw_response" | LC_ALL=C jq -r '.model // empty' 2>/dev/null)
+                if [[ -n "$resp_model" && "$resp_model" != "null" ]]; then
+                    cost_model="$resp_model"
+                elif [[ "$provider" == "azure" && -n "${AZURE_OPENAI_MODEL:-}" ]]; then
+                    cost_model="$AZURE_OPENAI_MODEL"
+                fi
+            fi
+
             read -r tokens_in tokens_out <<< "$(_extract_usage_tokens "$provider" "$raw_response")"
-            call_cost=$(_estimate_call_cost "$provider" "$model_name" "$tokens_in" "$tokens_out")
+            call_cost=$(_estimate_call_cost "$provider" "$cost_model" "$tokens_in" "$tokens_out")
 
             if [[ -z "$raw_response" ]]; then
                 _record_session_usage 1 "$call_cost" "$elapsed_ms" "keep"
-                _trace_log "$provider" "$model_name" "$mode" "$attempt" "provider_error" "$elapsed_ms" "$tokens_in" "$tokens_out" "$call_cost" "$attempt_prompt" "" ""
+                _trace_log "$provider" "$cost_model" "$mode" "$attempt" "provider_error" "$elapsed_ms" "$tokens_in" "$tokens_out" "$call_cost" "$attempt_prompt" "" ""
                 _audit_log "LLM" "PROVIDER_FAILED" "Provider: $provider | empty response"
                 break
             fi
@@ -751,7 +798,7 @@ _call_llm_with_fallback() {
 
             if [[ $parse_rc -eq 0 && -n "$response" && "$response" != "null" ]]; then
                 _record_session_usage 1 "$call_cost" "$elapsed_ms" "reset"
-                _trace_log "$provider" "$model_name" "$mode" "$attempt" "ok" "$elapsed_ms" "$tokens_in" "$tokens_out" "$call_cost" "$attempt_prompt" "$raw_response" "$response"
+                _trace_log "$provider" "$cost_model" "$mode" "$attempt" "ok" "$elapsed_ms" "$tokens_in" "$tokens_out" "$call_cost" "$attempt_prompt" "$raw_response" "$response"
                 [[ -t 2 ]] && printf '\r\e[K' >&2
                 print -r -- "$response"
                 return 0
@@ -759,16 +806,17 @@ _call_llm_with_fallback() {
                 saw_format_error="true"
                 _record_session_usage 1 "$call_cost" "$elapsed_ms" "inc"
                 read -r calls cost wall fmt_err <<< "$(_session_state_read)"
-                _trace_log "$provider" "$model_name" "$mode" "$attempt" "format_error" "$elapsed_ms" "$tokens_in" "$tokens_out" "$call_cost" "$attempt_prompt" "$raw_response" ""
+                _trace_log "$provider" "$cost_model" "$mode" "$attempt" "format_error" "$elapsed_ms" "$tokens_in" "$tokens_out" "$call_cost" "$attempt_prompt" "$raw_response" ""
                 _audit_log "LLM" "FORMAT_ERROR" "Provider: $provider | attempt: $attempt/$max_retries | consecutive: $fmt_err"
                 if (( max_fmt_errors > 0 && fmt_err >= max_fmt_errors )); then
                     [[ -t 2 ]] && printf '\r\e[K' >&2
-                    echo -e "\n\e[31m❌ Ardışık biçim hatası eşiği aşıldı (${fmt_err}/${max_fmt_errors}). Komutu elle yazmanız önerilir (örn: /komut) veya 'smart-execute budget-reset' ile sıfırlayın.\e[0m" >&2
+                    print -r -- "" >&2
+                    print -r -- "${c_red}❌ Ardışık biçim hatası eşiği aşıldı (${fmt_err}/${max_fmt_errors}). Komutu elle yazmanız önerilir (örn: /komut) veya 'smart-execute budget-reset' ile sıfırlayın.${c_reset}" >&2
                     return 3
                 fi
             else
                 _record_session_usage 1 "$call_cost" "$elapsed_ms" "keep"
-                _trace_log "$provider" "$model_name" "$mode" "$attempt" "provider_error" "$elapsed_ms" "$tokens_in" "$tokens_out" "$call_cost" "$attempt_prompt" "$raw_response" ""
+                _trace_log "$provider" "$cost_model" "$mode" "$attempt" "provider_error" "$elapsed_ms" "$tokens_in" "$tokens_out" "$call_cost" "$attempt_prompt" "$raw_response" ""
                 _audit_log "LLM" "PROVIDER_FAILED" "Provider: $provider | raw: $(print -r -- "$raw_response" | head -c 200)"
                 break
             fi
@@ -777,7 +825,8 @@ _call_llm_with_fallback() {
 
     [[ -t 2 ]] && printf '\r\e[K' >&2
     if [[ "$saw_format_error" == "true" ]]; then
-        echo -e "\n\e[31m❌ Hata: LLM geçerli JSON üretemedi (${max_retries} deneme). Komutu elle yazmanız önerilir (örn: /komut).\e[0m" >&2
+        print -r -- "" >&2
+        print -r -- "${c_red}❌ Hata: LLM geçerli JSON üretemedi (${max_retries} deneme). Komutu elle yazmanız önerilir (örn: /komut).${c_reset}" >&2
         return 3
     fi
     return 1

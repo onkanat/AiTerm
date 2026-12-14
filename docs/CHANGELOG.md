@@ -1,5 +1,23 @@
 # Changelog - Smart Execute v2.0
 
+## v2.0.8 - Güvenlik Maskeleme, Bağlamlı Cache Anahtarı, Env Önceliği ve NO_COLOR Düzeltmeleri (2026-12-14)
+
+### 🔒 Güvenlik
+* **`_mask_secrets` dosya-anahtarı ve base64 kuyruğu düzeltmesi (`providers.zsh`):** Çevre değişkenleri yanında `$SMART_EXECUTE_CONFIG_DIR/{openai,azure,anthropic,gemini}_api_key` (ve eski `api_key`) dosyalarından okunan anahtarlar da `${(b)key_val}` ile literal olarak maskelenir; `Bearer` ve `api-key` / `x-api-key` / `x-goog-api-key` başlık regex'i base64/URL-safe karakterleri (`+`, `/`, `=`, `~`) kapsayacak şekilde genişletildi.
+
+### 🔧 Düzeltmeler & İyileştirmeler
+* **Bağlamlı cache anahtarı (`cache.zsh`, `smart_execute_v2.zsh`):** `_build_cache_key` içine `SMART_EXECUTE_HISTORY_CONTEXT=true` iken yalnızca son filtrelenmiş geçmiş komutu + `precmd` üzerinden kaydedilen `_SMART_LAST_EXIT` çıkış kodu eklendi; bağlama duyarlı sorgularda bayat önbellek önlenirken ardışık `aiterm` sorguları HIT kalır.
+* **Env önceliği (`config/security.conf`, `smart_execute_v2.zsh`):** `ENABLE_CACHE`, `CACHE_TTL` ve `CACHE_MAX_ENTRIES` `${VAR:-varsayılan}` biçimine çevrilerek env değişkenlerinin ezilmesi engellendi.
+* **Tam `NO_COLOR` uyumu (`smart_execute_v2.zsh`, `providers.zsh`, `security.zsh`):** Kalan tüm sabit `\e[...` renk kaçışları `NO_COLOR` kontrollü çıktıya taşındı.
+* **`cache-invalidate` CLI (`cache.zsh`, `smart_execute_v2.zsh`, `aiterm`):** `_invalidate_cache_entry` tekil anahtar silme komutu olarak CLI'a bağlandı.
+* **Cache tek-hash yolu:** `_call_llm` içinde hash tek kez hesaplanıp `_get_cached_response` ve `_cache_response` çağrılarına geçirilir.
+* **Azure uç ve maliyet düzeltmeleri (`providers.zsh`):** `_azure_openai_url` endpoint sonundaki `/openai` ekini normalize eder; maliyet tahmini deployment adı yerine yanıttaki `.model` (veya opsiyonel `AZURE_OPENAI_MODEL`) alanını kullanır.
+
+### 🧪 Testler
+* `scripts/test.sh basic` test paketi 56'dan **63/63 PASS** seviyesine çıkarıldı (dosyadan Azure anahtarı + base64 maskeleme, geçmiş/çıkış kodu duyarlı cache anahtarı, env önceliği, `curl` mock'lu Azure HTTP yolu, gerçek Azure `.model` maliyeti, `NO_COLOR=1` kapsamı ve `cache-invalidate` testi).
+
+---
+
 ## v2.0.7 - Cache Optimizasyonu, UI/UX İyileştirmeleri ve Azure OpenAI Desteği (2026-12-14)
 
 ### 🚀 Yeni Özellikler

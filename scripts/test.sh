@@ -425,6 +425,104 @@ run_tests() {
         [[ \$err_bytes -eq 0 ]] && echo 'ok' || echo \"bytes=\$err_bytes\"
     )" "ok"
 
+    test_assert "File-backed Azure key and base64 tails are masked in trace" "(
+        export SMART_EXECUTE_SESSION_ID='test_file_secret_mask'
+        export SMART_EXECUTE_TRACE=1
+        export SMART_EXECUTE_TRACE_FILE=\"\$SMART_EXECUTE_CONFIG_DIR/trace_file_mask.jsonl\"
+        unset AZURE_OPENAI_API_KEY
+        print -r -- 'AbC123+xy/Z9==qTail' > \"\$SMART_EXECUTE_CONFIG_DIR/azure_api_key\"
+        rm -f \"\$SMART_EXECUTE_TRACE_FILE\"
+        _session_budget_reset
+        _call_llm_provider() { print -r -- '{\"response\":\"{\\\"command\\\":\\\"echo ok\\\"}\",\"hdr\":\"api-key: XyZ+99/aB==tail\"}'; }
+        _call_llm_with_fallback 'yorumla AbC123+xy/Z9==qTail' 'command' >/dev/null 2>&1 || exit 91
+        [[ -f \"\$SMART_EXECUTE_TRACE_FILE\" ]] || exit 92
+        grep -q '\[MASKED_KEY\]' \"\$SMART_EXECUTE_TRACE_FILE\" || exit 93
+        ! grep -qE 'AbC123|qTail|XyZ\+99|==tail' \"\$SMART_EXECUTE_TRACE_FILE\" || exit 94
+        rm -f \"\$SMART_EXECUTE_CONFIG_DIR/azure_api_key\"
+        echo 'ok'
+    )" "ok"
+
+    test_assert "Cache key reacts to last history command and exit code" "(
+        export HISTFILE=\"\$SMART_EXECUTE_CONFIG_DIR/test_hist\"
+        export SMART_EXECUTE_HISTORY_CONTEXT=true
+        print -r -- 'ls -la' > \"\$HISTFILE\"
+        _SMART_LAST_EXIT=0
+        k1=\$(_build_cache_key 'yine olmadi' 'command')
+        k1b=\$(_build_cache_key 'yine olmadi' 'command')
+        print -r -- 'make build' >> \"\$HISTFILE\"
+        k2=\$(_build_cache_key 'yine olmadi' 'command')
+        _SMART_LAST_EXIT=2
+        k3=\$(_build_cache_key 'yine olmadi' 'command')
+        [[ \"\$k1\" == \"\$k1b\" && \"\$k1\" != \"\$k2\" && \"\$k2\" != \"\$k3\" ]] && echo 'ok' || echo 'fail'
+    )" "ok"
+
+    test_assert "Env overrides CACHE_TTL and CACHE_MAX_ENTRIES over security.conf" "(
+        env_cfg=\"\$SMART_EXECUTE_CONFIG_DIR/env_precedence\"
+        mkdir -p \"\$env_cfg\"
+        cp config/security.conf \"\$env_cfg/security.conf\"
+        out=\$(SMART_EXECUTE_CONFIG_DIR=\"\$env_cfg\" CACHE_TTL=60 CACHE_MAX_ENTRIES=7 zsh -c '
+            source src/core/smart_execute_v2.zsh >/dev/null 2>&1
+            echo \"\${CACHE_TTL}:\${CACHE_MAX_ENTRIES}\"
+        ')
+        [[ \"\$out\" == '60:7' ]] && echo 'ok' || echo \"got=\$out\"
+    )" "ok"
+
+    test_assert "Azure HTTP path uses api-key header, normalized URL, and no body model" "(
+        export AZURE_OPENAI_ENDPOINT='https://res.openai.azure.com/openai/'
+        export AZURE_OPENAI_DEPLOYMENT='dep1'
+        export AZURE_OPENAI_API_VERSION='2024-10-21'
+        export AZURE_OPENAI_API_KEY='az-http-secret'
+        curl_log=\"\$SMART_EXECUTE_CONFIG_DIR/curl_args.txt\"
+        curl() {
+            printf '%s\n' \"\$@\" > \"\$curl_log\"
+            print -r -- '{\"choices\":[{\"message\":{\"content\":\"{\\\"command\\\":\\\"pwd\\\"}\"}}]}'
+        }
+        _call_azure 'list files' 'command' >/dev/null 2>&1 || exit 91
+        grep -q '^https://res.openai.azure.com/openai/deployments/dep1/chat/completions?api-version=2024-10-21$' \"\$curl_log\" || exit 92
+        grep -q '^api-key: az-http-secret$' \"\$curl_log\" || exit 93
+        ! grep -q '^Authorization: Bearer' \"\$curl_log\" || exit 94
+        body=\$(tail -n 1 \"\$curl_log\")
+        ! print -r -- \"\$body\" | jq -e 'has(\"model\")' >/dev/null 2>&1 || exit 95
+        echo 'ok'
+    )" "ok"
+
+    test_assert "Azure cost estimation prefers response model over deployment name" "(
+        export SMART_EXECUTE_SESSION_ID='test_azure_cost_model'
+        export LLM_PROVIDER='azure'
+        export AZURE_OPENAI_DEPLOYMENT='dep1'
+        export SMART_EXECUTE_AUTO_PROVIDER='false'
+        _session_budget_reset
+        _call_llm_provider() {
+            print -r -- '{\"model\":\"gpt-4o-mini-2024-07-18\",\"choices\":[{\"message\":{\"content\":\"{\\\"command\\\":\\\"pwd\\\"}\"}}],\"usage\":{\"prompt_tokens\":200,\"completion_tokens\":20}}'
+        }
+        _call_llm_with_fallback 'pwd' 'command' >/dev/null 2>&1 || exit 91
+        read -r _ cost _ _ <<< \"\$(_session_state_read)\"
+        [[ \"\$cost\" == '0.000042' ]] && echo 'ok' || echo \"cost=\$cost\"
+    )" "ok"
+
+    test_assert "NO_COLOR suppresses ANSI escapes in budget and format errors" "(
+        export SMART_EXECUTE_SESSION_ID='test_nocolor_errs'
+        export NO_COLOR=1
+        MAX_CALLS_PER_SESSION=0; MAX_WALL_TIME_PER_SESSION=90; MAX_COST_PER_SESSION=0; MAX_FORMAT_ERRORS=1
+        _session_state_write 0 0.000000 0 1
+        err_fmt=\$(_call_llm_with_fallback 'x' 'command' 2>&1 >/dev/null)
+        MAX_CALLS_PER_SESSION=1
+        _session_state_write 1 0.000000 0 0
+        err_lim=\$(_call_llm_with_fallback 'x' 'command' 2>&1 >/dev/null)
+        [[ \"\$err_fmt\$err_lim\" != *\$'\033'* && \"\$err_lim\" == *LimitsExceeded* ]] && echo 'ok' || echo 'has_esc'
+    )" "ok"
+
+    test_assert "cache-invalidate removes only matching cached query" "(
+        ENABLE_CACHE=true; CACHE_TTL=3600
+        _clear_cache >/dev/null 2>&1
+        ka=\$(_build_cache_key 'q_alpha' 'command')
+        kb=\$(_build_cache_key 'q_beta' 'command')
+        _cache_response \"\$ka\" 'cmd_a'
+        _cache_response \"\$kb\" 'cmd_b'
+        smart_execute_command cache-invalidate 'q_alpha' 'command' >/dev/null 2>&1
+        ! _get_cached_response \"\$ka\" >/dev/null 2>&1 && [[ \"\$(_get_cached_response \"\$kb\")\" == 'cmd_b' ]] && echo 'ok' || echo 'fail'
+    )" "ok"
+
     echo ""
     
     # Sonuçları göster

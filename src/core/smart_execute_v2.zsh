@@ -125,6 +125,10 @@ _tty_spinner_clear() {
     printf '\r\033[K' >&2
 }
 
+_smart_record_last_exit() {
+    _SMART_LAST_EXIT=$?
+}
+
 # AI Agent tespiti - Bu ortamlarda terminal kontrolünü bozmamak için 
 # otomatik ZLE modifikasyonlarını ve karşılama mesajlarını devre dışı bırakıyoruz.
 _smart_is_ai_agent() {
@@ -177,6 +181,7 @@ SMART_EXECUTE_TRACE="${SMART_EXECUTE_TRACE:-0}"
 SMART_EXECUTE_TRACE_FILE="${SMART_EXECUTE_TRACE_FILE:-}"
 AZURE_OPENAI_ENDPOINT="${AZURE_OPENAI_ENDPOINT:-}"
 AZURE_OPENAI_DEPLOYMENT="${AZURE_OPENAI_DEPLOYMENT:-}"
+AZURE_OPENAI_MODEL="${AZURE_OPENAI_MODEL:-}"
 AZURE_OPENAI_API_VERSION="${AZURE_OPENAI_API_VERSION:-2024-10-21}"
 
 # Agent Context Protection defaults
@@ -195,14 +200,14 @@ RATE_LIMIT_PER_MINUTE=20
 SESSION_TIMEOUT=1800
 
 # Özellik bayrakları
-ENABLE_CACHE=true
+ENABLE_CACHE="${ENABLE_CACHE:-true}"
 ENABLE_AUDIT_LOG=true
 ENABLE_ANOMALY_DETECTION=true
 ENABLE_SANDBOX=false
 
 # Cache ayarları
-CACHE_TTL=3600
-CACHE_MAX_ENTRIES=500
+CACHE_TTL="${CACHE_TTL:-3600}"
+CACHE_MAX_ENTRIES="${CACHE_MAX_ENTRIES:-500}"
 
 # Yapılandırmayı yükle
 _smart_load_config
@@ -552,19 +557,24 @@ _call_llm() {
     local mode="$2"
     local full_prompt
 
+    local c_red="$(_se_ansi '31')"
+    local c_reset="$(_se_ansi '0')"
+
     # Güvenlik kontrolleri
     if [[ "$(whence -w _check_session_timeout 2>/dev/null)" == *function* ]]; then
         _check_session_timeout || return 1
     fi
     if [[ "$(whence -w _check_rate_limit 2>/dev/null)" == *function* ]]; then
         _check_rate_limit || {
-            echo -e "\n\e[31m❌ Rate limit aşıldı. Lütfen bekleyin.\e[0m" >&2
+            print -r -- "" >&2
+            print -r -- "${c_red}❌ Rate limit aşıldı. Lütfen bekleyin.${c_reset}" >&2
             return 1
         }
     fi
     if [[ "$(whence -w _detect_anomalies 2>/dev/null)" == *function* ]]; then
         _detect_anomalies "$user_prompt" || {
-            echo -e "\n\e[31m❌ Şüpheli aktivite tespit edildi.\e[0m" >&2
+            print -r -- "" >&2
+            print -r -- "${c_red}❌ Şüpheli aktivite tespit edildi.${c_reset}" >&2
             return 1
         }
     fi
@@ -576,14 +586,18 @@ _call_llm() {
     # Prompt hazırlama
     full_prompt=$(_get_enhanced_prompt "$user_prompt" "$mode")
 
-    # Cache kontrolü (sağlayıcı/model/mod/dizin tabanlı anahtar)
+    # Cache kontrolü (sağlayıcı/model/mod/dizin/son komut tabanlı anahtar + tek hash hesabı)
     local cache_key="$full_prompt"
+    local cache_hash=""
     if [[ "$(whence -w _build_cache_key 2>/dev/null)" == *function* ]]; then
         cache_key=$(_build_cache_key "$user_prompt" "$mode")
     fi
+    if [[ "$(whence -w _calculate_hash 2>/dev/null)" == *function* ]]; then
+        cache_hash=$(_calculate_hash "$cache_key")
+    fi
     if [[ "$(whence -w _get_cached_response 2>/dev/null)" == *function* ]]; then
         local cached_response
-        cached_response=$(_get_cached_response "$cache_key")
+        cached_response=$(_get_cached_response "$cache_key" "$cache_hash")
         if [[ $? -eq 0 && -n "$cached_response" ]]; then
             echo "$cached_response"
             return 0
@@ -608,7 +622,8 @@ _call_llm() {
             --arg model "$LLM_MODEL" \
             --arg prompt "$full_prompt" \
             '{model: $model, prompt: $prompt, stream: false, format: "json"}' 2>/dev/null) || {
-            echo -e "\n\e[31m❌ Hata: JSON oluşturulamadı.\e[0m" >&2
+            print -r -- "" >&2
+            print -r -- "${c_red}❌ Hata: JSON oluşturulamadı.${c_reset}" >&2
             return 1
         }
         
@@ -623,7 +638,8 @@ _call_llm() {
     elif [[ $curl_exit_code -eq 3 ]]; then
         return 3
     elif [[ $curl_exit_code -ne 0 ]]; then
-        echo -e "\n\e[31m❌ Hata: LLM API'sine bağlanılamadı (curl çıkış kodu: $curl_exit_code).\e[0m" >&2
+        print -r -- "" >&2
+        print -r -- "${c_red}❌ Hata: LLM API'sine bağlanılamadı (curl çıkış kodu: $curl_exit_code).${c_reset}" >&2
         _smart_log "LLM_CONNECTION_ERROR" "curl exit code: $curl_exit_code"
         return 1
     fi
@@ -644,7 +660,8 @@ _call_llm() {
         fi
 
         if [[ -z "$response_field" || "$response_field" == "null" ]]; then
-            echo -e "\n\e[31m❌ Hata: LLM geçersiz veya eksik bir JSON döndürdü.\e[0m" >&2
+            print -r -- "" >&2
+            print -r -- "${c_red}❌ Hata: LLM geçersiz veya eksik bir JSON döndürdü.${c_reset}" >&2
             _smart_log "LLM_PARSE_ERROR" "mode=$mode | raw: $(echo "$response" | head -c 200)"
             return 1
         fi
@@ -652,7 +669,7 @@ _call_llm() {
 
     # Cache'e kaydet
     if [[ "$(whence -w _cache_response 2>/dev/null)" == *function* ]]; then
-        _cache_response "$cache_key" "$response_field"
+        _cache_response "$cache_key" "$response_field" "$cache_hash"
     fi
 
     # Output sanitization
@@ -675,10 +692,17 @@ _check_llm_connection() {
     local ollama_base_url="${LLM_URL%/api/generate}"
     ollama_base_url="${ollama_base_url%/api/chat}"
 
+    local c_bred="$(_se_ansi '1;31')"
+    local c_yel="$(_se_ansi '33')"
+    local c_bold="$(_se_ansi '1')"
+    local c_dim="$(_se_ansi '2')"
+    local c_reset="$(_se_ansi '0')"
+
     # Sunucunun ayakta olup olmadığını kontrol et (/api/tags her zaman GET ile çalışır)
     if ! curl ${=SMART_EXECUTE_CURL_OPTS} -s --max-time 5 "${ollama_base_url}/api/tags" >/dev/null; then
-        echo -e "\n\e[1;31m❌ Hata: LLM sunucusuna bağlanılamadı (${ollama_base_url}).\e[0m"
-        echo -e "\e[33mℹ️  Lütfen Ollama'nın çalıştığından emin olun. Başlatmak için: \e[1mollama serve\e[0m"
+        print -r -- ""
+        print -r -- "${c_bred}❌ Hata: LLM sunucusuna bağlanılamadı (${ollama_base_url}).${c_reset}"
+        print -r -- "${c_yel}ℹ️  Lütfen Ollama'nın çalıştığından emin olun. Başlatmak için: ${c_bold}ollama serve${c_reset}"
         return 1
     fi
 
@@ -692,9 +716,10 @@ _check_llm_connection() {
         if echo "$model_info" | jq -e 'has("error")' >/dev/null 2>&1; then
             local error_msg
             error_msg=$(echo "$model_info" | jq -r '.error' 2>/dev/null || echo "Bilinmeyen hata")
-            echo -e "\n\e[1;31m❌ Hata: LLM modeli '$LLM_MODEL' bulunamadı veya yüklenemedi.\e[0m"
-            echo -e "\e[33mℹ️  Modeli indirmek için: \e[1mollama pull $LLM_MODEL\e[0m"
-            echo -e "\e[2m   (Hata detayı: $error_msg)\e[0m"
+            print -r -- ""
+            print -r -- "${c_bred}❌ Hata: LLM modeli '$LLM_MODEL' bulunamadı veya yüklenemedi.${c_reset}"
+            print -r -- "${c_yel}ℹ️  Modeli indirmek için: ${c_bold}ollama pull $LLM_MODEL${c_reset}"
+            print -r -- "${c_dim}   (Hata detayı: $error_msg)${c_reset}"
             return 1
         fi
     else
@@ -752,7 +777,9 @@ smart_accept_line() {
         # '| @@' hattı da diğer komutlar gibi kara listeden geçer; eval ile
         # çalıştırılan metin onaysız yürütülmemeli.
         if _is_blacklisted "$pre_pipe"; then
-            echo -e "\n\e[1;31m🚫 GÜVENLİK UYARISI: '| @@' hattındaki komut kara listeye takıldı.\e[0m"
+            local c_bred="$(_se_ansi '1;31')" c_rst="$(_se_ansi '0')"
+            print -r -- ""
+            print -r -- "${c_bred}🚫 GÜVENLİK UYARISI: '| @@' hattındaki komut kara listeye takıldı.${c_rst}"
             _smart_log "PIPE_BLACKLIST_BLOCKED" "$pre_pipe"
             BUFFER=""
             zle redisplay
@@ -802,8 +829,15 @@ smart_accept_line() {
     user_command="${user_command%% }"
     user_command="$(echo "$user_command" | sed 's/^ *//;s/ *$//')"
     
+    local c_red="$(_se_ansi '31')"
+    local c_bred="$(_se_ansi '1;31')"
+    local c_bblue="$(_se_ansi '1;34')"
+    local c_bcyan="$(_se_ansi '1;36')"
+    local c_rst="$(_se_ansi '0')"
+
     if [[ -z "$user_command" ]]; then
-        echo -e "\n\e[31m❌ Hata: LLM'ye gönderilecek komut boş!\e[0m" >&2
+        print -r -- "" >&2
+        print -r -- "${c_red}❌ Hata: LLM'ye gönderilecek komut boş!${c_rst}" >&2
         BUFFER=""
         zle redisplay
         return
@@ -825,7 +859,8 @@ smart_accept_line() {
 
     # Kara liste kontrolü
     if [[ "$mode" == "command" ]] && _is_blacklisted "$user_command"; then
-        echo -e "\n\e[1;31m🚫 GÜVENLİK UYARISI: Komut kara listeye takıldı. İşlem durduruldu.\e[0m"
+        print -r -- ""
+        print -r -- "${c_bred}🚫 GÜVENLİK UYARISI: Komut kara listeye takıldı. İşlem durduruldu.${c_rst}"
         _smart_log "BLACKLIST_BLOCKED" "$user_command"
         BUFFER=""
         zle redisplay
@@ -837,7 +872,7 @@ smart_accept_line() {
     llm_response=$(_call_llm "$user_command" "$mode")
     if [[ $? -ne 0 ]]; then
         if [[ -n "$llm_response" ]]; then
-            echo -e "$llm_response" >&2
+            print -r -- "$llm_response" >&2
         fi
         BUFFER=""
         zle redisplay
@@ -847,10 +882,13 @@ smart_accept_line() {
     # Açıklama modu
     if [[ "$mode" == "explanation" ]]; then
         if [[ -z "$llm_response" || "$llm_response" == "DANGER" ]]; then
-            echo -e "\n\e[31m❌ Hata: Geçerli bir açıklama alınamadı veya istek tehlikeli bulundu.\e[0m"
+            print -r -- ""
+            print -r -- "${c_red}❌ Hata: Geçerli bir açıklama alınamadı veya istek tehlikeli bulundu.${c_rst}"
             _smart_log "EXPLANATION_ERROR" "Response: $llm_response"
         else
-            echo -e "\n\e[1;34m🧠 Açıklama:\e[0m\n$llm_response"
+            print -r -- ""
+            print -r -- "${c_bblue}🧠 Açıklama:${c_rst}"
+            print -r -- "$llm_response"
             _smart_log "EXPLANATION_SUCCESS" "Request: $user_command"
         fi
         BUFFER=""
@@ -861,10 +899,13 @@ smart_accept_line() {
     # Sohbet (Chat) modu
     if [[ "$mode" == "chat" ]]; then
         if [[ -z "$llm_response" || "$llm_response" == "DANGER" ]]; then
-            echo -e "\n\e[31m❌ Hata: Sohbet yanıtı alınamadı veya istek tehlikeli bulundu.\e[0m"
+            print -r -- ""
+            print -r -- "${c_red}❌ Hata: Sohbet yanıtı alınamadı veya istek tehlikeli bulundu.${c_rst}"
             _smart_log "CHAT_ERROR" "Response: $llm_response"
         else
-            echo -e "\n\e[1;36m💬 Sohbet:\e[0m\n$llm_response"
+            print -r -- ""
+            print -r -- "${c_bcyan}💬 Sohbet:${c_rst}"
+            print -r -- "$llm_response"
             _smart_log "CHAT_SUCCESS" "Request: $user_command"
         fi
         BUFFER=""
@@ -876,7 +917,8 @@ smart_accept_line() {
     local suggested_command="$llm_response"
 
     if [[ -z "$suggested_command" || "$suggested_command" == "null" ]]; then
-        echo -e "\n\e[31m❌ Hata: LLM'den geçerli bir komut alınamadı.\e[0m"
+        print -r -- ""
+        print -r -- "${c_red}❌ Hata: LLM'den geçerli bir komut alınamadı.${c_rst}"
         _smart_log "LLM_INVALID_COMMAND" "Response: $llm_response"
         BUFFER=""
         zle redisplay
@@ -884,7 +926,8 @@ smart_accept_line() {
     fi
 
     if [[ "$suggested_command" == "DANGER" ]]; then
-        echo -e "\n\e[31m🚫 Tehlikeli komut isteği LLM tarafından reddedildi.\e[0m"
+        print -r -- ""
+        print -r -- "${c_red}🚫 Tehlikeli komut isteği LLM tarafından reddedildi.${c_rst}"
         _smart_log "LLM_DANGER_DETECTED" "Request: $user_command"
         BUFFER=""
         zle redisplay
@@ -893,7 +936,8 @@ smart_accept_line() {
 
     # Önerilen komutun güvenlik kontrolü
     if _is_blacklisted "$suggested_command"; then
-        echo -e "\n\e[1;31m🚫 GÜVENLİK UYARISI: LLM potansiyel olarak tehlikeli bir komut önerdi (kara liste) ve engellendi.\e[0m"
+        print -r -- ""
+        print -r -- "${c_bred}🚫 GÜVENLİK UYARISI: LLM potansiyel olarak tehlikeli bir komut önerdi (kara liste) ve engellendi.${c_rst}"
         _smart_log "LLM_BLACKLIST_BLOCKED" "Request: $user_command | Suggestion: $suggested_command"
         BUFFER=""
         zle redisplay
@@ -992,6 +1036,27 @@ smart_execute_command() {
                 echo "Cache modülü yüklü değil"
             fi
             ;;
+        "cache-invalidate")
+            local inv_query="${2:-}"
+            local inv_mode="${3:-command}"
+            if [[ -z "$inv_query" ]]; then
+                echo "Kullanım: smart-execute cache-invalidate \"<sorgu>\" [command|explanation|chat]" >&2
+                return 1
+            fi
+            if [[ "$(whence -w _invalidate_cache_entry 2>/dev/null)" == *function* ]]; then
+                local inv_key="$inv_query"
+                if [[ "$(whence -w _build_cache_key 2>/dev/null)" == *function* ]]; then
+                    inv_key=$(_build_cache_key "$inv_query" "$inv_mode")
+                fi
+                if _invalidate_cache_entry "$inv_key" || _invalidate_cache_entry "$inv_query"; then
+                    echo "✅ Önbellek girdisi geçersiz kılındı: $inv_query"
+                else
+                    echo "ℹ️  Eşleşen önbellek girdisi bulunamadı: $inv_query"
+                fi
+            else
+                echo "Cache modülü yüklü değil"
+            fi
+            ;;
         "cache-clear")
             if [[ "$(whence -w _clear_cache 2>/dev/null)" == *function* ]]; then
                 _clear_cache
@@ -1064,6 +1129,7 @@ smart_execute_command() {
             echo "  smart-execute audit     - Audit loglarını göster"
             echo "  smart-execute cache-stats - Cache istatistikleri"
             echo "  smart-execute cache-prune - Süresi dolmuş cache girdilerini temizle"
+            echo "  smart-execute cache-invalidate \"<sorgu>\" [mod] - Tekil cache girdisini sil"
             echo "  smart-execute cache-clear - Cache'i temizle"
             echo "  smart-execute blacklist-refresh - Kara listeyi şablondan tazele"
             echo "  smart-execute help      - Bu yardımı göster"
@@ -1150,6 +1216,7 @@ if [[ -o interactive ]] && ! _smart_is_ai_agent; then
     zle -N smart_accept_line
     bindkey '^M' smart_accept_line
     bindkey '^J' smart_accept_line
+    precmd_functions=(_smart_record_last_exit ${precmd_functions:#_smart_record_last_exit})
     
     # Başarılı yükleme mesajı (sadece gerçek interaktif terminallerde)
     echo "✅ Smart Execute v2.0 yüklendi!"

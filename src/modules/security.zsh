@@ -161,7 +161,10 @@ _check_session_timeout() {
         
         if [[ $time_diff -gt $SESSION_TIMEOUT ]]; then
             _audit_log "SESSION" "TIMEOUT" "Inactive for ${time_diff}s"
-            echo -e "\n\e[33m⚠️  Oturum zaman aşımına uğradı. Lütfen devam etmek için Enter'a basın.\e[0m" >&2
+            local c_yel="" c_rst=""
+            [[ -z "${NO_COLOR:-}" ]] && { c_yel=$'\e[33m'; c_rst=$'\e[0m'; }
+            print -r -- "" >&2
+            print -r -- "${c_yel}⚠️  Oturum zaman aşımına uğradı. Lütfen devam etmek için Enter'a basın.${c_rst}" >&2
             # Update session file so user is not permanently locked out
             echo "$current_time" > "$session_file"
             return 1
@@ -189,9 +192,11 @@ _confirm_execution() {
     fi
     
     if [[ $risk_score -gt $MAX_RISK_SCORE ]]; then
+        local c_red="" c_rst=""
+        [[ -z "${NO_COLOR:-}" ]] && { c_red=$'\e[31m'; c_rst=$'\e[0m'; }
         echo -e "\n🚨 YÜKSEK RİSK KOMUTU TESPİT EDİLDİ!"
         echo -e "Risk Seviyesi: $risk_score/$MAX_RISK_SCORE"
-        echo -e "Komut: \e[31m$command\e[0m"
+        print -r -- "Komut: ${c_red}${command}${c_rst}"
         echo ""
         # zsh'in read'i -p kabul etmez; prompt sözdizimi "cevap?metin"dir.
         read -r "confirmation?Devam etmek için 'CONFIRM' yazın (büyük harf): "

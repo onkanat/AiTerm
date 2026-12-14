@@ -41,6 +41,7 @@ _aiterm_usage() {
     echo "  trace                    - Show recent JSONL trace entries"
     echo "  cache-stats              - Show cache statistics"
     echo "  cache-prune              - Remove expired cache entries"
+    echo "  cache-invalidate \"<q>\"   - Invalidate a single cached query"
     echo "  cache-clear              - Clear cache entries"
     echo "  blacklist-refresh        - Refresh blacklist from the shipped template"
     echo ""
@@ -360,6 +361,9 @@ case "$subcommand" in
         ;;
     "setup"|"status"|"logs"|"audit"|"budget"|"budget-reset"|"trace"|"cache-stats"|"cache-prune"|"cache-clear"|"blacklist-refresh")
         smart_execute_command "$subcommand"
+        ;;
+    "cache-invalidate")
+        smart_execute_command "$subcommand" "$@"
         ;;
     "help"|"-h"|"--help")
         _aiterm_usage

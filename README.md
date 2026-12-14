@@ -213,7 +213,7 @@ aiterm <subcommand> [options] [arguments]
 3. **`aiterm ask "<prompt>"`** (veya `aiterm "<prompt>"`): Doğal dil ile komut önerisi ister.
 4. **`aiterm explain "<command>"`**: Belirtilen komutun ne işe yaradığını açıklar.
 5. **`aiterm status` / `setup` / `logs` / `audit` / `budget` / `budget-reset` / `trace` / `cache-*`**: Yapılandırma, bütçe, iz ve önbellek yönetimi araçları.
-   - `status`, `setup`, `logs`, `audit`, `budget`, `budget-reset`, `trace`, `cache-stats`, `cache-prune`, `cache-clear`, `ask`, `explain` TTY olmayan ortamlarda (ajan, CI, pipe) da çalışır.
+   - `status`, `setup`, `logs`, `audit`, `budget`, `budget-reset`, `trace`, `cache-stats`, `cache-prune`, `cache-invalidate`, `cache-clear`, `ask`, `explain` TTY olmayan ortamlarda (ajan, CI, pipe) da çalışır.
    - İnteraktif Zsh onayında `[E]` Çalıştır, `[D]` Düzenle, `[A]` Açıkla (çalıştırmadan önce komutu LLM'e açıklatıp onaya döner) ve risk rozeti (`Düşük`/`Orta`/`Yüksek`) sunulur; tüm çıktılar `NO_COLOR` çevre değişkenine ve non-TTY spinner korumasına uyar.
 
 #### Akıllı Çıktı Kırpma (Context Saving):
@@ -259,6 +259,7 @@ aiterm budget
 aiterm budget-reset
 aiterm trace
 aiterm cache-prune
+aiterm cache-invalidate "son 10 log satırını göster"
 ```
 
 #### Azure OpenAI Kullanımı:
@@ -267,6 +268,7 @@ aiterm cache-prune
 export LLM_PROVIDER="azure"
 export AZURE_OPENAI_ENDPOINT="https://my-resource.openai.azure.com"
 export AZURE_OPENAI_DEPLOYMENT="gpt-4o-mini"
+# AZURE_OPENAI_MODEL="gpt-4o-mini"          # Opsiyonel maliyet tahmini modeli
 export AZURE_OPENAI_API_KEY="your-azure-key"   # veya ~/.config/smart_execute/azure_api_key (600)
 aiterm ask "son 10 log satırını göster"
 ```

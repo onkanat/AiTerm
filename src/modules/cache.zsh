@@ -31,8 +31,9 @@ _calculate_hash() {
     fi
 }
 
-# Sağlayıcı/model/mod/dizin tabanlı cache anahtarı (geçmiş değişiminden etkilenmez,
-# model veya sağlayıcı değişince otomatik invalidate olur)
+# Sağlayıcı/model/mod/dizin + hafif bağlam (son komut + çıkış kodu) tabanlı cache anahtarı.
+# Tam geçmiş yerine son komut + çıkış kodu kullanılır: ardışık aiterm sorguları
+# HIT kalırken araya yeni komut girdiğinde bayat öneri dönmez.
 _build_cache_key() {
     local user_prompt="$1"
     local mode="$2"
@@ -44,15 +45,19 @@ _build_cache_key() {
         _refresh_model_map
     fi
     local model="${LLM_MODELS[$provider]:-${LLM_MODEL:-default}}"
-    print -r -- "${provider}|${model}|${mode}|${PWD}|${user_prompt}"
+    local last_cmd=""
+    if [[ "${SMART_EXECUTE_HISTORY_CONTEXT:-true}" == "true" ]] && [[ "$(whence -w _get_recent_history 2>/dev/null)" == *function* ]]; then
+        last_cmd=$(_get_recent_history | tail -n 1)
+    fi
+    print -r -- "${provider}|${model}|${mode}|${PWD}|${last_cmd}|${_SMART_LAST_EXIT:-}|${user_prompt}"
 }
 
-# Cache'den yanıt al
+# Cache'den yanıt al (opsiyonel 2. argüman: önceden hesaplanmış hash)
 _get_cached_response() {
     [[ "$ENABLE_CACHE" != "true" ]] && return 1
     
     local query="$1"
-    local query_hash=$(_calculate_hash "$query")
+    local query_hash="${2:-$(_calculate_hash "$query")}"
     [[ -z "$query_hash" ]] && return 1
     local cache_file="$CACHE_DIR/$query_hash"
     
@@ -81,7 +86,7 @@ _get_cached_response() {
     return 1
 }
 
-# Cache'e yanıt kaydet (atomik yazım + CACHE_MAX_ENTRIES sınırı)
+# Cache'e yanıt kaydet (atomik yazım + CACHE_MAX_ENTRIES sınırı, opsiyonel 3. argüman: hash)
 _cache_response() {
     [[ "$ENABLE_CACHE" != "true" ]] && return 0
     
@@ -91,7 +96,7 @@ _cache_response() {
     # Boş veya null yanıtları kaydetme
     [[ -z "$response" || "$response" == "null" ]] && return 0
     
-    local query_hash=$(_calculate_hash "$query")
+    local query_hash="${3:-$(_calculate_hash "$query")}"
     [[ -z "$query_hash" ]] && return 0
 
     [[ -d "$CACHE_DIR" ]] || { mkdir -p "$CACHE_DIR"; chmod 700 "$CACHE_DIR" 2>/dev/null; }
@@ -125,11 +130,16 @@ _cache_response() {
     fi
 }
 
-# Tekil cache girdisini geçersiz kıl
+# Tekil cache girdisini geçersiz kıl (silindiyse 0, yoksa 1)
 _invalidate_cache_entry() {
     local query="$1"
-    local query_hash=$(_calculate_hash "$query")
-    [[ -n "$query_hash" && -f "$CACHE_DIR/$query_hash" ]] && rm -f "$CACHE_DIR/$query_hash"
+    local query_hash="${2:-$(_calculate_hash "$query")}"
+    if [[ -n "$query_hash" && -f "$CACHE_DIR/$query_hash" ]]; then
+        rm -f "$CACHE_DIR/$query_hash"
+        _audit_log "CACHE" "INVALIDATE" "Query hash: $query_hash"
+        return 0
+    fi
+    return 1
 }
 
 # Cache temizleme

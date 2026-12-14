@@ -27,8 +27,9 @@
 - Error handling: Use `set -e` in install scripts, check command existence with `command -v`
 - Logging: Use `_smart_log()` function for consistent logging format
 - Prompt generation: Use `_get_enhanced_prompt()` to dynamically compile system messages with dynamic environment context
-- Cache keys: Use `_build_cache_key()` (`provider|model|mode|pwd|user_prompt`, capped by `CACHE_MAX_ENTRIES`) so shell history never causes cache misses and model/provider changes auto-invalidate
-- UI output: Respect `NO_COLOR` via `_se_ansi()` / `_risk_badge()` and guard terminal spinners on `[[ -t 2 ]]`
+- Cache keys: Use `_build_cache_key()` (`provider|model|mode|pwd|last_cmd|last_exit|user_prompt`, capped by `CACHE_MAX_ENTRIES`) and pass a single precomputed hash in `_call_llm()`; `_smart_record_last_exit` tracks `$_SMART_LAST_EXIT` via `precmd_functions`
+- UI output: Respect `NO_COLOR` across all runtime messages (`_se_ansi()`, `_risk_badge()`, `security.zsh`, `providers.zsh`) and guard terminal spinners on `[[ -t 2 ]]`
+- Secret masking: `_mask_secrets()` masks both env vars and `<provider>_api_key` files literally via `${(b)key_val}` plus base64/URL-safe header tokens
 - Language detection: Use `_detect_user_language()` to identify user input language
 - History context: Use `_get_recent_history()` to fetch sanitized recent terminal command history
 - JSON Extraction: Use `_extract_json_field()` (providers.zsh) — single implementation of the perl/regex field extractor used by both core and providers
@@ -72,6 +73,6 @@
 - Blacklist patterns in `blacklist.txt`
 - Language preferences in `SMART_EXECUTE_LANG` (options: `auto`, `tr`, `en`)
 - Session budget & format guard: `MAX_CALLS_PER_SESSION`, `MAX_WALL_TIME_PER_SESSION`, `MAX_COST_PER_SESSION`, `MAX_FORMAT_RETRIES`, `MAX_FORMAT_ERRORS`
-- Cache limits: `CACHE_TTL`, `CACHE_MAX_ENTRIES` (`500`)
-- Azure OpenAI: `LLM_PROVIDER="azure"`, `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_DEPLOYMENT`, `AZURE_OPENAI_API_VERSION` (via `_azure_openai_url()`)
+- Cache limits: `CACHE_TTL`, `CACHE_MAX_ENTRIES` (`500`), and `cache-invalidate` CLI subcommand
+- Azure OpenAI: `LLM_PROVIDER="azure"`, `AZURE_OPENAI_ENDPOINT` (trailing `/openai` normalized), `AZURE_OPENAI_DEPLOYMENT`, `AZURE_OPENAI_MODEL` (optional cost hint), `AZURE_OPENAI_API_VERSION` (via `_azure_openai_url()`)
 - Opt-in masked JSONL trace: `SMART_EXECUTE_TRACE` (`0` | `1`) and `SMART_EXECUTE_TRACE_FILE`
