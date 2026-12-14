@@ -46,6 +46,7 @@ Smart Execute, çoklu shell desteği olan gelişmiş bir akıllı komut yorumlay
 - **Google Gemini (Yeni!):** Google One Pro aboneliği ile **Gemini 3.1 Pro Preview** desteği. En güçlü "Complex" provider.
 - **Ollama:** Yerel, ücretsiz LLM desteği. Uzak/LAN Ollama **opsiyoneldir** ve yalnız `OLLAMA_REMOTE_URL` (veya `OLLAMA_REMOTE_HOST`) tanımlıysa fallback zincirine girer — gömülü IP yoktur.
 - **OpenAI:** Chat Completions API (`OPENAI_API_KEY` veya `openai_api_key` dosyası; model `OPENAI_MODEL`).
+- **Azure OpenAI:** Deployment tabanlı Chat Completions API (`AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_DEPLOYMENT`, `AZURE_OPENAI_API_KEY`; `api-key` başlığı).
 - **Anthropic:** Messages API (`ANTHROPIC_API_KEY` veya `anthropic_api_key` dosyası; model `ANTHROPIC_MODEL`).
 - **Akıllı Provider Seçimi:** Sorgu karmaşıklığına göre otomatik provider seçimi. Basit işler için Ollama, karmaşık işler için Gemini kullanılır.
 - **Fallback Mekanizması:** Bir provider başarısız olursa yerel Ollama'ya (ve yapılandırıldıysa uzak Ollama'ya) geçiş; her deneme audit log'a yazılır.
@@ -211,8 +212,9 @@ aiterm <subcommand> [options] [arguments]
    - **`aiterm run -- <komut> <arg...>`**: Argümanlar olduğu gibi (eval'siz) çalıştırılır; tırnak/boşluk içeren argümanlar için bunu kullanın.
 3. **`aiterm ask "<prompt>"`** (veya `aiterm "<prompt>"`): Doğal dil ile komut önerisi ister.
 4. **`aiterm explain "<command>"`**: Belirtilen komutun ne işe yaradığını açıklar.
-5. **`aiterm status` / `setup` / `logs` / `audit` / `budget` / `budget-reset` / `trace`**: Yapılandırma, bütçe ve iz yönetimi araçları.
-   - `status`, `setup`, `logs`, `audit`, `budget`, `budget-reset`, `trace`, `ask`, `explain` TTY olmayan ortamlarda (ajan, CI, pipe) da çalışır.
+5. **`aiterm status` / `setup` / `logs` / `audit` / `budget` / `budget-reset` / `trace` / `cache-*`**: Yapılandırma, bütçe, iz ve önbellek yönetimi araçları.
+   - `status`, `setup`, `logs`, `audit`, `budget`, `budget-reset`, `trace`, `cache-stats`, `cache-prune`, `cache-clear`, `ask`, `explain` TTY olmayan ortamlarda (ajan, CI, pipe) da çalışır.
+   - İnteraktif Zsh onayında `[E]` Çalıştır, `[D]` Düzenle, `[A]` Açıkla (çalıştırmadan önce komutu LLM'e açıklatıp onaya döner) ve risk rozeti (`Düşük`/`Orta`/`Yüksek`) sunulur; tüm çıktılar `NO_COLOR` çevre değişkenine ve non-TTY spinner korumasına uyar.
 
 #### Akıllı Çıktı Kırpma (Context Saving):
 Eğer bir komutun çıktısı limitleri aşarsa, `aiterm run` çıktıyı ortasından kırpar. Ancak kırpılan kısımda hata (`Error`, `Exception`, `Failed` vb.) olup olmadığını kontrol eder. Eğer hata satırları bulunursa bunları özel bir başlık altında (`⚠️ Omitted Output Error Highlights:`) koruyarak çıktıya ekler. Böylece agent hem çıktının başlangıç/bitiş bağlamını görür hem de hata detayını kaçırmaz.
@@ -256,6 +258,17 @@ SMART_EXECUTE_TRACE=1 aiterm ask "son 24 saatte değişen .zsh dosyalarını bul
 aiterm budget
 aiterm budget-reset
 aiterm trace
+aiterm cache-prune
+```
+
+#### Azure OpenAI Kullanımı:
+
+```bash
+export LLM_PROVIDER="azure"
+export AZURE_OPENAI_ENDPOINT="https://my-resource.openai.azure.com"
+export AZURE_OPENAI_DEPLOYMENT="gpt-4o-mini"
+export AZURE_OPENAI_API_KEY="your-azure-key"   # veya ~/.config/smart_execute/azure_api_key (600)
+aiterm ask "son 10 log satırını göster"
 ```
 
 ---
@@ -346,30 +359,17 @@ Bu açık kaynak bir projedir. Katkılarınızı memnuniyetle karşılarız, anc
 
 **Son Uyarı:** Bu araç güçlü ve potansiyel olarak tehlikelidir. Sadece deneyimli kullanıcılar tarafından, dikkatli bir şekilde kullanılmalıdır.
 
-## 🚧 TODO ve Gelecek Geliştirmeler
+## 🚧 Yol Haritası ve Gelecek Geliştirmeler
 
-### Yüksek Öncelik
-- **Cache Sistemi Optimizasyonu**: 
-  - Boş response döndürme sorunu çözümü
-  - Async cache işlemleri iyileştirmesi  
-  - Cache invalidation mekanizması
-  - Performance testleri
+Aşağıdaki liste yalnızca kod tabanında **henüz uygulanmamış** kalemleri içerir (önbellek anahtarlama/temizlik, `[A] Açıkla` önizleme, `NO_COLOR`/non-TTY koruma, oturum bütçesi, biçim-hatası eşiği, maskeli JSONL iz kaydı ve Azure OpenAI desteği tamamlandı):
 
 ### Orta Öncelik
-- **UI/UX İyileştirmeleri**:
-  - Interactive komut önizleme
-  - Renkli çıktı desteği genişletme
-  - Progress indicator'ler
-
-### Düşük Öncelik  
-- **Ek Provider Desteği**:
-  - Azure OpenAI desteği
-  - Lokal model alternatifleri
+- **Kurulum Sihirbazı Genişletme:** `smart-execute setup` akışına Azure OpenAI ve `OPENAI_BASE_URL` seçeneklerinin eklenmesi.
+- **Bash/Fish Özellik Eşitliği:** `cross_shell.zsh` altında bash/fish oturumları için `[A] Açıkla` ve risk rozeti önizleme paritesi.
 
 ### Araştırma Aşamasında
-- **Gelişmiş Güvenlik**:
-  - ML-based anomaly detection
-  - Behavioral analysis
-  - Smart sandboxing
+- **Gelişmiş Güvenlik:**
+  - Davranışsal/anomali sezgisel kurallarının genişletilmesi
+  - Smart sandboxing (`config/security.conf` içindeki `ENABLE_SANDBOX` bayrağının `docker`/`chroot` yürütücü katmanına bağlanması)
 
 ## Lisans

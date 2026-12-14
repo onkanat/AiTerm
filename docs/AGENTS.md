@@ -27,6 +27,8 @@
 - Error handling: Use `set -e` in install scripts, check command existence with `command -v`
 - Logging: Use `_smart_log()` function for consistent logging format
 - Prompt generation: Use `_get_enhanced_prompt()` to dynamically compile system messages with dynamic environment context
+- Cache keys: Use `_build_cache_key()` (`provider|model|mode|pwd|user_prompt`, capped by `CACHE_MAX_ENTRIES`) so shell history never causes cache misses and model/provider changes auto-invalidate
+- UI output: Respect `NO_COLOR` via `_se_ansi()` / `_risk_badge()` and guard terminal spinners on `[[ -t 2 ]]`
 - Language detection: Use `_detect_user_language()` to identify user input language
 - History context: Use `_get_recent_history()` to fetch sanitized recent terminal command history
 - JSON Extraction: Use `_extract_json_field()` (providers.zsh) — single implementation of the perl/regex field extractor used by both core and providers
@@ -70,4 +72,6 @@
 - Blacklist patterns in `blacklist.txt`
 - Language preferences in `SMART_EXECUTE_LANG` (options: `auto`, `tr`, `en`)
 - Session budget & format guard: `MAX_CALLS_PER_SESSION`, `MAX_WALL_TIME_PER_SESSION`, `MAX_COST_PER_SESSION`, `MAX_FORMAT_RETRIES`, `MAX_FORMAT_ERRORS`
+- Cache limits: `CACHE_TTL`, `CACHE_MAX_ENTRIES` (`500`)
+- Azure OpenAI: `LLM_PROVIDER="azure"`, `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_DEPLOYMENT`, `AZURE_OPENAI_API_VERSION` (via `_azure_openai_url()`)
 - Opt-in masked JSONL trace: `SMART_EXECUTE_TRACE` (`0` | `1`) and `SMART_EXECUTE_TRACE_FILE`

@@ -40,6 +40,7 @@ _aiterm_usage() {
     echo "  budget-reset             - Reset session budget & format-error counters"
     echo "  trace                    - Show recent JSONL trace entries"
     echo "  cache-stats              - Show cache statistics"
+    echo "  cache-prune              - Remove expired cache entries"
     echo "  cache-clear              - Clear cache entries"
     echo "  blacklist-refresh        - Refresh blacklist from the shipped template"
     echo ""
@@ -357,7 +358,7 @@ case "$subcommand" in
         _call_llm "$cmd" "explanation"
         exit $?
         ;;
-    "setup"|"status"|"logs"|"audit"|"budget"|"budget-reset"|"trace"|"cache-stats"|"cache-clear"|"blacklist-refresh")
+    "setup"|"status"|"logs"|"audit"|"budget"|"budget-reset"|"trace"|"cache-stats"|"cache-prune"|"cache-clear"|"blacklist-refresh")
         smart_execute_command "$subcommand"
         ;;
     "help"|"-h"|"--help")

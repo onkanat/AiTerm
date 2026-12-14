@@ -91,6 +91,40 @@ _smart_log() {
     [[ "$(whence -w _audit_log 2>/dev/null)" == *function* ]] && _audit_log "$1" "$1" "$2"
 }
 
+# UI/UX yardımcıları: NO_COLOR standardı ve non-TTY spinner koruması
+_se_ansi() {
+    [[ -n "${NO_COLOR:-}" ]] && return 0
+    printf '\033[%sm' "$1"
+}
+
+_risk_badge() {
+    local score="${1:-0}"
+    local max_score="${MAX_RISK_SCORE:-3}"
+    local c_reset="$(_se_ansi '0')"
+    if (( score <= 2 )); then
+        printf '%s🟢 Düşük (Risk: %s)%s' "$(_se_ansi '32')" "$score" "$c_reset"
+    elif (( score <= max_score )); then
+        printf '%s🟡 Orta (Risk: %s/%s)%s' "$(_se_ansi '33')" "$score" "$max_score" "$c_reset"
+    else
+        printf '%s🔴 Yüksek (Risk: %s/%s)%s' "$(_se_ansi '1;31')" "$score" "$max_score" "$c_reset"
+    fi
+}
+
+_tty_spinner_show() {
+    [[ -t 2 ]] || return 0
+    local msg="$1"
+    if [[ -n "${NO_COLOR:-}" ]]; then
+        printf '\n%s' "$msg" >&2
+    else
+        printf '\n\033[2m%s\033[0m' "$msg" >&2
+    fi
+}
+
+_tty_spinner_clear() {
+    [[ -t 2 ]] || return 0
+    printf '\r\033[K' >&2
+}
+
 # AI Agent tespiti - Bu ortamlarda terminal kontrolünü bozmamak için 
 # otomatik ZLE modifikasyonlarını ve karşılama mesajlarını devre dışı bırakıyoruz.
 _smart_is_ai_agent() {
@@ -141,6 +175,9 @@ MAX_FORMAT_RETRIES="${MAX_FORMAT_RETRIES:-2}"
 MAX_FORMAT_ERRORS="${MAX_FORMAT_ERRORS:-3}"
 SMART_EXECUTE_TRACE="${SMART_EXECUTE_TRACE:-0}"
 SMART_EXECUTE_TRACE_FILE="${SMART_EXECUTE_TRACE_FILE:-}"
+AZURE_OPENAI_ENDPOINT="${AZURE_OPENAI_ENDPOINT:-}"
+AZURE_OPENAI_DEPLOYMENT="${AZURE_OPENAI_DEPLOYMENT:-}"
+AZURE_OPENAI_API_VERSION="${AZURE_OPENAI_API_VERSION:-2024-10-21}"
 
 # Agent Context Protection defaults
 AITERM_MAX_LINES=200
@@ -165,6 +202,7 @@ ENABLE_SANDBOX=false
 
 # Cache ayarları
 CACHE_TTL=3600
+CACHE_MAX_ENTRIES=500
 
 # Yapılandırmayı yükle
 _smart_load_config
@@ -538,10 +576,14 @@ _call_llm() {
     # Prompt hazırlama
     full_prompt=$(_get_enhanced_prompt "$user_prompt" "$mode")
 
-    # Cache kontrolü
+    # Cache kontrolü (sağlayıcı/model/mod/dizin tabanlı anahtar)
+    local cache_key="$full_prompt"
+    if [[ "$(whence -w _build_cache_key 2>/dev/null)" == *function* ]]; then
+        cache_key=$(_build_cache_key "$user_prompt" "$mode")
+    fi
     if [[ "$(whence -w _get_cached_response 2>/dev/null)" == *function* ]]; then
         local cached_response
-        cached_response=$(_get_cached_response "$full_prompt")
+        cached_response=$(_get_cached_response "$cache_key")
         if [[ $? -eq 0 && -n "$cached_response" ]]; then
             echo "$cached_response"
             return 0
@@ -558,7 +600,7 @@ _call_llm() {
         fallback_used="true"
     else
         # Fallback: Basit Ollama çağrısı
-        echo -n $'\n\e[2m🧠 LLM düşünüyor...\e[0m' >&2
+        _tty_spinner_show "🧠 LLM düşünüyor..."
         local json_payload
         
         # JSON payload güvenli oluşturma
@@ -574,7 +616,7 @@ _call_llm() {
             -H "Content-Type: application/json" \
             -d "$json_payload" 2>&1)
         curl_exit_code=$?
-        echo -ne "\r\e[K" >&2
+        _tty_spinner_clear
     fi
     if [[ $curl_exit_code -eq 2 ]]; then
         return 2
@@ -610,7 +652,7 @@ _call_llm() {
 
     # Cache'e kaydet
     if [[ "$(whence -w _cache_response 2>/dev/null)" == *function* ]]; then
-        _cache_response "$full_prompt" "$response_field"
+        _cache_response "$cache_key" "$response_field"
     fi
 
     # Output sanitization
@@ -716,7 +758,7 @@ smart_accept_line() {
             zle redisplay
             return
         fi
-        echo -n $'\n\e[2m⏳ Komut çalıştırılıyor ve çıktısı alınıyor...\e[0m' >&2
+        _tty_spinner_show "⏳ Komut çalıştırılıyor ve çıktısı alınıyor..."
         # Çıktı 4KB ile sınırlanır (bağlam büyümesin diye). stderr yutulmaz:
         # son 5 satırı bağlama kısa bir not olarak eklenir.
         local pipe_stderr="${TMPDIR:-/tmp}/smart_execute_pipe_$$.err"
@@ -725,7 +767,7 @@ smart_accept_line() {
         local pipe_err_tail=""
         [[ -s "$pipe_stderr" ]] && pipe_err_tail=$(tail -n 5 "$pipe_stderr")
         rm -f "$pipe_stderr"
-        echo -ne "\r\e[K" >&2
+        _tty_spinner_clear
         _smart_log "PIPE_EXEC" "cmd: $pre_pipe | exit: $pipe_rc"
         
         # Eğer çıktı yoksa bilgi ver
@@ -868,15 +910,21 @@ smart_accept_line() {
     fi
     
     # Kullanıcı onayı
-    echo -e "\n🤔 Şunu mu demek istediniz? (\e[94m$user_command\e[0m)"
-    echo -e "\e[1;32m$ $suggested_command\e[0m"
-    
-    # Risk seviyesini göster
+    local c_blue="$(_se_ansi '94')"
+    local c_green="$(_se_ansi '1;32')"
+    local c_cyan="$(_se_ansi '1;36')"
+    local c_red="$(_se_ansi '31')"
+    local c_reset="$(_se_ansi '0')"
+    print -r -- ""
+    print -r -- "🤔 Şunu mu demek istediniz? (${c_blue}${user_command}${c_reset})"
+    print -r -- "${c_green}$ ${suggested_command}${c_reset}"
+
+    # Risk rozetini göster
     if [[ "$(whence -w _assess_risk 2>/dev/null)" == *function* ]]; then
         local risk_score=$(_assess_risk "$suggested_command")
-        [[ $risk_score -gt 2 ]] && echo -e "\e[33m⚠️  Risk Seviyesi: $risk_score\e[0m"
+        print -r -- "   $(_risk_badge "$risk_score")"
     fi
-    
+
     # ── Guard 2: TTY kontrolü ──
     # Pipe, CI veya Antigravity/Gemini agent terminali gibi TTY olmayan
     # ortamlarda read -k1 bloklanır; bu durumda direkt çalıştırırız.
@@ -886,22 +934,36 @@ smart_accept_line() {
         zle $_SMART_EXECUTE_ORIG_ACCEPT_LINE
         return
     fi
-    
-    read -k1 -r '?Çalıştır [E], Düzenle [D], İptal [herhangi bir tuş]? '
-    echo
 
-    if [[ $REPLY =~ ^[Ee]$ ]]; then
-        _smart_log "EXECUTE" "Input: $user_command | Command: $suggested_command"
-        BUFFER=$suggested_command
-        zle $_SMART_EXECUTE_ORIG_ACCEPT_LINE
-    elif [[ $REPLY =~ ^[Dd]$ ]]; then
-        BUFFER=$suggested_command
-        zle redisplay
-    else
-        _smart_log "CANCEL" "Input: $user_command"
-        BUFFER=""
-        zle redisplay
-    fi
+    while true; do
+        read -k1 -r '?Çalıştır [E], Düzenle [D], Açıkla [A], İptal [diğer]? '
+        echo
+
+        if [[ $REPLY =~ ^[Ee]$ ]]; then
+            _smart_log "EXECUTE" "Input: $user_command | Command: $suggested_command"
+            BUFFER=$suggested_command
+            zle $_SMART_EXECUTE_ORIG_ACCEPT_LINE
+            break
+        elif [[ $REPLY =~ ^[Dd]$ ]]; then
+            BUFFER=$suggested_command
+            zle redisplay
+            break
+        elif [[ $REPLY =~ ^[Aa]$ ]]; then
+            local expl
+            expl=$(_call_llm "$suggested_command" "explanation")
+            if [[ $? -eq 0 && -n "$expl" ]]; then
+                print -r -- "${c_cyan}🧠 Açıklama:${c_reset}"
+                print -r -- "$expl"
+            else
+                print -r -- "${c_red}❌ Açıklama alınamadı.${c_reset}"
+            fi
+        else
+            _smart_log "CANCEL" "Input: $user_command"
+            BUFFER=""
+            zle redisplay
+            break
+        fi
+    done
 }
 
 # =================== KONFIGÜRASYON SİHİRBAZI =====================
@@ -919,6 +981,13 @@ smart_execute_command() {
         "cache-stats")
             if [[ "$(whence -w _cache_stats 2>/dev/null)" == *function* ]]; then
                 _cache_stats
+            else
+                echo "Cache modülü yüklü değil"
+            fi
+            ;;
+        "cache-prune")
+            if [[ "$(whence -w _cleanup_cache 2>/dev/null)" == *function* ]]; then
+                _cleanup_cache verbose
             else
                 echo "Cache modülü yüklü değil"
             fi
@@ -994,6 +1063,7 @@ smart_execute_command() {
             echo "  smart-execute logs      - Son logları göster"
             echo "  smart-execute audit     - Audit loglarını göster"
             echo "  smart-execute cache-stats - Cache istatistikleri"
+            echo "  smart-execute cache-prune - Süresi dolmuş cache girdilerini temizle"
             echo "  smart-execute cache-clear - Cache'i temizle"
             echo "  smart-execute blacklist-refresh - Kara listeyi şablondan tazele"
             echo "  smart-execute help      - Bu yardımı göster"
@@ -1054,7 +1124,7 @@ if [[ "$(whence -w _cleanup_cache 2>/dev/null)" == *function* ]]; then
         fi
     fi
     if [[ "$run_cleanup" == "true" ]]; then
-        (_cleanup_cache && touch "$cache_cleanup_marker" 2>/dev/null &)
+        (_cleanup_cache >/dev/null 2>&1 && touch "$cache_cleanup_marker" 2>/dev/null) &!
     fi
 else
     # Manuel cache temizliği

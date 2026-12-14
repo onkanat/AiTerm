@@ -23,6 +23,7 @@ _refresh_model_map() {
     LLM_MODELS=(
         "ollama"    "${LLM_MODEL:-gemma3:1b-it-qat}"
         "openai"    "${OPENAI_MODEL:-gpt-4o-mini}"
+        "azure"     "${AZURE_OPENAI_DEPLOYMENT:-${OPENAI_MODEL:-gpt-4o-mini}}"
         "anthropic" "${ANTHROPIC_MODEL:-claude-3-5-haiku-latest}"
         "gemini"    "${GEMINI_MODEL:-gemini-3.1-pro-preview}"
     )
@@ -186,6 +187,30 @@ _anthropic_url() {
     fi
 }
 
+_azure_openai_url() {
+    local ep="${AZURE_OPENAI_ENDPOINT:-}"
+    if [[ -z "$ep" && "${OPENAI_BASE_URL:-}" == *.openai.azure.com* ]]; then
+        ep="$OPENAI_BASE_URL"
+    fi
+    [[ -z "$ep" ]] && return 1
+    local ver="${AZURE_OPENAI_API_VERSION:-2024-10-21}"
+    ep="${ep%/}"
+
+    if [[ "$ep" == */chat/completions* ]]; then
+        if [[ "$ep" == *api-version=* ]]; then
+            echo "$ep"
+        elif [[ "$ep" == *\?* ]]; then
+            echo "${ep}&api-version=${ver}"
+        else
+            echo "${ep}?api-version=${ver}"
+        fi
+        return 0
+    fi
+
+    [[ -z "${AZURE_OPENAI_DEPLOYMENT:-}" ]] && return 1
+    echo "${ep}/openai/deployments/${AZURE_OPENAI_DEPLOYMENT}/chat/completions?api-version=${ver}"
+}
+
 _call_llm_provider() {
     local provider="$1"
     local prompt="$2"
@@ -204,6 +229,7 @@ _call_llm_provider() {
             _call_ollama "$prompt" "$mode" "$remote"
             ;;
         "openai")        _call_openai "$prompt" "$mode" ;;
+        "azure")         _call_azure "$prompt" "$mode" ;;
         "anthropic")     _call_anthropic "$prompt" "$mode" ;;
         "gemini")        _call_gemini "$prompt" "$mode" ;;
         *)
@@ -278,6 +304,42 @@ _call_openai() {
     curl ${=SMART_EXECUTE_CURL_OPTS} -s --max-time "$timeout_sec" -X POST "$url" \
         -H "Content-Type: application/json" \
         -H "Authorization: Bearer ${key}" \
+        -d "$json_payload"
+}
+
+# Azure OpenAI Chat Completions (api-key başlığı + deployment URL)
+_call_azure() {
+    local user_prompt="$1"
+    local mode="$2"
+    local key
+    key=$(_resolve_api_key AZURE_OPENAI_API_KEY azure_api_key) || \
+        key=$(_resolve_api_key OPENAI_API_KEY openai_api_key) || {
+        _audit_log "ERROR" "AZURE_NO_API_KEY" "AZURE_OPENAI_API_KEY veya azure_api_key dosyası yok"
+        return 1
+    }
+
+    local url
+    url=$(_azure_openai_url) || {
+        _audit_log "ERROR" "AZURE_NOT_CONFIGURED" "AZURE_OPENAI_ENDPOINT veya AZURE_OPENAI_DEPLOYMENT tanımlı değil"
+        return 1
+    }
+
+    local full_prompt=$(_provider_prompt "$user_prompt" "$mode")
+    local json_mode="true"
+    [[ "${OPENAI_JSON_MODE:-auto}" == "false" ]] && json_mode="false"
+
+    local json_payload
+    json_payload=$(jq -n \
+        --arg prompt "$full_prompt" \
+        --argjson jsonmode "$json_mode" \
+        '{messages: [{role: "user", content: $prompt}], temperature: 0.1}
+         + (if $jsonmode then {response_format: {type: "json_object"}} else {} end)') || return 1
+
+    local timeout_sec
+    timeout_sec=$(_effective_llm_timeout)
+    curl ${=SMART_EXECUTE_CURL_OPTS} -s --max-time "$timeout_sec" -X POST "$url" \
+        -H "Content-Type: application/json" \
+        -H "api-key: ${key}" \
         -d "$json_payload"
 }
 
@@ -407,7 +469,7 @@ _extract_usage_tokens() {
         "ollama"|"ollama_remote")
             counts=$(print -r -- "$raw_response" | LC_ALL=C jq -r '[(.prompt_eval_count // 0), (.eval_count // 0)] | @tsv' 2>/dev/null)
             ;;
-        "openai")
+        "openai"|"azure")
             counts=$(print -r -- "$raw_response" | LC_ALL=C jq -r '[(.usage.prompt_tokens // 0), (.usage.completion_tokens // 0)] | @tsv' 2>/dev/null)
             ;;
         "anthropic")
@@ -445,7 +507,7 @@ _estimate_call_cost() {
 
     if [[ -z "$in_rate" || -z "$out_rate" ]]; then
         case "$provider" in
-            "openai")
+            "openai"|"azure")
                 if [[ "$model" == *gpt-4o-mini* || "$model" == *mini* ]]; then
                     in_rate="0.15"; out_rate="0.60"
                 else
@@ -517,7 +579,7 @@ _mask_secrets() {
     [[ -z "$text" ]] && return 0
 
     local key_var key_val
-    for key_var in OPENAI_API_KEY ANTHROPIC_API_KEY GEMINI_API_KEY; do
+    for key_var in OPENAI_API_KEY AZURE_OPENAI_API_KEY ANTHROPIC_API_KEY GEMINI_API_KEY; do
         key_val="${(P)key_var:-}"
         if [[ -n "$key_val" ]]; then
             text="${text//$key_val/[MASKED_KEY]}"
@@ -526,6 +588,7 @@ _mask_secrets() {
 
     print -r -- "$text" | perl -pe '
         s/Bearer\s+[A-Za-z0-9._-]+/Bearer [MASKED_TOKEN]/gi;
+        s/api-key:\s*[A-Za-z0-9._-]+/api-key: [MASKED_KEY]/gi;
         s/sk-ant-[A-Za-z0-9_-]{12,}/[MASKED_KEY]/g;
         s/sk-[A-Za-z0-9_-]{12,}/[MASKED_KEY]/g;
         s/AIza[A-Za-z0-9_-]{20,}/[MASKED_KEY]/g;
@@ -629,7 +692,13 @@ _call_llm_with_fallback() {
         return 3
     fi
 
-    print -n $'\n\e[2m🧠 LLM düşünüyor...\e[0m' >&2
+    if [[ -t 2 ]]; then
+        if [[ -n "${NO_COLOR:-}" ]]; then
+            print -n $'\n🧠 LLM düşünüyor...' >&2
+        else
+            print -n $'\n\e[2m🧠 LLM düşünüyor...\e[0m' >&2
+        fi
+    fi
 
     # Sırasıyla dene (tekilleştirilmiş): Primary -> yerel Ollama -> (yalnız yapılandırılmışsa) uzak Ollama
     local -a providers_to_try=("$primary_provider")
@@ -651,7 +720,7 @@ _call_llm_with_fallback() {
 
         for (( attempt = 1; attempt <= max_retries; attempt++ )); do
             if ! _check_session_budget; then
-                printf '\r\e[K' >&2
+                [[ -t 2 ]] && printf '\r\e[K' >&2
                 return 2
             fi
 
@@ -683,7 +752,7 @@ _call_llm_with_fallback() {
             if [[ $parse_rc -eq 0 && -n "$response" && "$response" != "null" ]]; then
                 _record_session_usage 1 "$call_cost" "$elapsed_ms" "reset"
                 _trace_log "$provider" "$model_name" "$mode" "$attempt" "ok" "$elapsed_ms" "$tokens_in" "$tokens_out" "$call_cost" "$attempt_prompt" "$raw_response" "$response"
-                printf '\r\e[K' >&2
+                [[ -t 2 ]] && printf '\r\e[K' >&2
                 print -r -- "$response"
                 return 0
             elif [[ $parse_rc -eq 2 ]]; then
@@ -693,7 +762,7 @@ _call_llm_with_fallback() {
                 _trace_log "$provider" "$model_name" "$mode" "$attempt" "format_error" "$elapsed_ms" "$tokens_in" "$tokens_out" "$call_cost" "$attempt_prompt" "$raw_response" ""
                 _audit_log "LLM" "FORMAT_ERROR" "Provider: $provider | attempt: $attempt/$max_retries | consecutive: $fmt_err"
                 if (( max_fmt_errors > 0 && fmt_err >= max_fmt_errors )); then
-                    printf '\r\e[K' >&2
+                    [[ -t 2 ]] && printf '\r\e[K' >&2
                     echo -e "\n\e[31m❌ Ardışık biçim hatası eşiği aşıldı (${fmt_err}/${max_fmt_errors}). Komutu elle yazmanız önerilir (örn: /komut) veya 'smart-execute budget-reset' ile sıfırlayın.\e[0m" >&2
                     return 3
                 fi
@@ -706,7 +775,7 @@ _call_llm_with_fallback() {
         done
     done
 
-    printf '\r\e[K' >&2
+    [[ -t 2 ]] && printf '\r\e[K' >&2
     if [[ "$saw_format_error" == "true" ]]; then
         echo -e "\n\e[31m❌ Hata: LLM geçerli JSON üretemedi (${max_retries} deneme). Komutu elle yazmanız önerilir (örn: /komut).\e[0m" >&2
         return 3
@@ -739,7 +808,7 @@ _parse_provider_response() {
                 parsed_text=$(print -r -- "$raw_response" | jq -r '.thinking // empty' 2>/dev/null)
             fi
             ;;
-        "openai")
+        "openai"|"azure")
             parsed_text=$(print -r -- "$raw_response" | jq -r '.choices[0].message.content // ""' 2>/dev/null)
             ;;
         "anthropic")

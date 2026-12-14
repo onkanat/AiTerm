@@ -341,6 +341,91 @@ run_tests() {
     )" "ok"
 
     echo ""
+
+    # Cache Hardening, UI/UX & Azure OpenAI Tests
+    echo "🚀 Cache Hardening, UI/UX & Azure OpenAI Tests"
+    echo "----------------------------------------------"
+
+    test_assert "Hash handles flag-like input safely" "[[ -n \"\$(_calculate_hash $'-n test\\\\nvalue')\" ]] && echo 'ok'" "ok"
+
+    test_assert "Cache key invalidates when model or provider changes" "(
+        LLM_PROVIDER='ollama'; LLM_MODEL='qwen3.5:2b'; SMART_EXECUTE_AUTO_PROVIDER='false'
+        k1=\$(_build_cache_key 'list files' 'command')
+        LLM_MODEL='gemma3:4b'
+        k2=\$(_build_cache_key 'list files' 'command')
+        LLM_PROVIDER='openai'; OPENAI_MODEL='gpt-4o-mini'
+        k3=\$(_build_cache_key 'list files' 'command')
+        [[ \"\$k1\" != \"\$k2\" && \"\$k2\" != \"\$k3\" ]] && echo 'ok' || echo 'same'
+    )" "ok"
+
+    test_assert "Corrupt 0-byte cache entry is removed and returns MISS" "(
+        ENABLE_CACHE=true; CACHE_TTL=3600
+        h=\$(_calculate_hash 'corrupt_key')
+        : > \"\$CACHE_DIR/\$h\"
+        out=\$(_get_cached_response 'corrupt_key'); rc=\$?
+        [[ \$rc -ne 0 && -z \"\$out\" && ! -f \"\$CACHE_DIR/\$h\" ]] && echo 'ok' || echo \"rc=\$rc\"
+    )" "ok"
+
+    test_assert "Cache cleanup removes expired entries and keeps fresh ones" "(
+        ENABLE_CACHE=true; CACHE_TTL=60
+        _clear_cache >/dev/null 2>&1
+        _cache_response 'fresh_k' 'fresh_v'
+        _cache_response 'stale_k' 'stale_v'
+        stale_h=\$(_calculate_hash 'stale_k')
+        fresh_h=\$(_calculate_hash 'fresh_k')
+        touch -t 202001010000 \"\$CACHE_DIR/\$stale_h\"
+        _cleanup_cache >/dev/null 2>&1
+        [[ ! -f \"\$CACHE_DIR/\$stale_h\" && -f \"\$CACHE_DIR/\$fresh_h\" ]] && echo 'ok' || echo 'fail'
+    )" "ok"
+
+    test_assert "Cache max entries caps stored files to limit" "(
+        ENABLE_CACHE=true; CACHE_TTL=3600; CACHE_MAX_ENTRIES=2
+        _clear_cache >/dev/null 2>&1
+        _cache_response 'k1' 'v1'
+        touch -t 202601010001 \"\$CACHE_DIR/\$(_calculate_hash 'k1')\"
+        _cache_response 'k2' 'v2'
+        touch -t 202601010002 \"\$CACHE_DIR/\$(_calculate_hash 'k2')\"
+        _cache_response 'k3' 'v3'
+        cnt=\$(find \"\$CACHE_DIR\" -maxdepth 1 -type f ! -name '*.tmp.*' | wc -l | tr -d ' ')
+        [[ \$cnt -le 2 && ! -f \"\$CACHE_DIR/\$(_calculate_hash 'k1')\" ]] && echo 'ok' || echo \"cnt=\$cnt\"
+    )" "ok"
+
+    test_assert "Risk badge respects NO_COLOR and classifies levels" "(
+        NO_COLOR=1
+        b0=\$(_risk_badge 0)
+        b3=\$(_risk_badge 3)
+        b5=\$(_risk_badge 5)
+        [[ \"\$b0\" == *Düşük* && \"\$b3\" == *Orta* && \"\$b5\" == *Yüksek* && \"\$b0\$b3\$b5\" != *\$'\033'* ]] && echo 'ok' || echo 'fail'
+    )" "ok"
+
+    test_assert "Azure OpenAI URL, response parsing and token usage work" "(
+        AZURE_OPENAI_ENDPOINT='https://myres.openai.azure.com/'
+        AZURE_OPENAI_DEPLOYMENT='gpt-4o-mini'
+        AZURE_OPENAI_API_VERSION='2024-10-21'
+        url=\$(_azure_openai_url)
+        raw='{\"choices\":[{\"message\":{\"content\":\"{\\\"command\\\":\\\"pwd\\\"}\"}}],\"usage\":{\"prompt_tokens\":120,\"completion_tokens\":30}}'
+        cmd=\$(_parse_provider_response 'azure' \"\$raw\" 'command')
+        read -r tin tout <<< \"\$(_extract_usage_tokens 'azure' \"\$raw\")\"
+        [[ \"\$url\" == 'https://myres.openai.azure.com/openai/deployments/gpt-4o-mini/chat/completions?api-version=2024-10-21' && \"\$cmd\" == 'pwd' && \"\$tin\" == '120' && \"\$tout\" == '30' ]] && echo 'ok' || echo \"url=\$url cmd=\$cmd\"
+    )" "ok"
+
+    test_assert "Mask secrets redacts Azure API key and api-key header" "(
+        export AZURE_OPENAI_API_KEY='az-secret-key-99999999'
+        masked=\$(_mask_secrets 'api-key: az-other-123456 val=az-secret-key-99999999')
+        [[ \"\$masked\" != *az-secret-key-99999999* && \"\$masked\" != *az-other-123456* && \"\$masked\" == *'[MASKED_KEY]'* ]] && echo 'ok' || echo \"m=\$masked\"
+    )" "ok"
+
+    test_assert "Non-TTY stderr suppresses spinner control sequences" "(
+        export SMART_EXECUTE_SESSION_ID='test_nontty_spinner'
+        _session_budget_reset
+        _call_llm_provider() { print -r -- '{\"response\":\"{\\\"command\\\":\\\"pwd\\\"}\"}'; }
+        err_file=\"\$SMART_EXECUTE_CONFIG_DIR/nontty.err\"
+        _call_llm_with_fallback 'pwd' 'command' >/dev/null 2>\"\$err_file\"
+        err_bytes=\$(wc -c < \"\$err_file\" | tr -d ' ')
+        [[ \$err_bytes -eq 0 ]] && echo 'ok' || echo \"bytes=\$err_bytes\"
+    )" "ok"
+
+    echo ""
     
     # Sonuçları göster
     echo "📊 Test Results"
@@ -371,6 +456,13 @@ run_performance_tests() {
     echo ""
     echo "⚡ Performance Tests"
     echo "==================="
+
+    local perf_tmp_cfg=""
+    if [[ "$(whence -w _cache_response 2>/dev/null)" != *function* ]] && [[ -f "src/core/smart_execute_v2.zsh" ]]; then
+        perf_tmp_cfg="$(mktemp -d)"
+        export SMART_EXECUTE_CONFIG_DIR="$perf_tmp_cfg"
+        source "src/core/smart_execute_v2.zsh" >/dev/null 2>&1
+    fi
     
     # OS uyumlu nanosaniye alma fonksiyonu
     _get_nanoseconds() {
@@ -404,7 +496,30 @@ run_performance_tests() {
         local duration=$(( (end_time - start_time) / 1000000 ))
         echo "${duration}ms (100 checks)"
     fi
+
+    # Cache hit performansı (izole geçici dizin ile)
+    if [[ "$(whence -w _cache_response 2>/dev/null)" == *function* ]]; then
+        local perf_cache_dir="$(mktemp -d)"
+        local old_cache_dir="$CACHE_DIR"
+        local old_enable_cache="$ENABLE_CACHE"
+        CACHE_DIR="$perf_cache_dir"
+        ENABLE_CACHE=true
+        _init_cache >/dev/null 2>&1
+        _cache_response "perf_query" "ls -la" >/dev/null 2>&1
+        echo -n "Cache hit performance... "
+        local start_time=$(_get_nanoseconds)
+        for i in {1..50}; do
+            _get_cached_response "perf_query" >/dev/null 2>&1
+        done
+        local end_time=$(_get_nanoseconds)
+        local duration=$(( (end_time - start_time) / 1000000 ))
+        echo "${duration}ms (50 hits)"
+        CACHE_DIR="$old_cache_dir"
+        ENABLE_CACHE="$old_enable_cache"
+        rm -rf "$perf_cache_dir"
+    fi
     
+    [[ -n "$perf_tmp_cfg" ]] && rm -rf "$perf_tmp_cfg"
     echo "Performance tests completed."
 }
 

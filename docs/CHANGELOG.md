@@ -1,5 +1,27 @@
 # Changelog - Smart Execute v2.0
 
+## v2.0.7 - Cache Optimizasyonu, UI/UX İyileştirmeleri ve Azure OpenAI Desteği (2026-12-14)
+
+### 🚀 Yeni Özellikler
+* **Cache Optimizasyonu (`cache.zsh`):**
+  * `_build_cache_key` ile önbellek anahtarı `provider|model|mode|pwd|user_prompt` bileşenlerinden üretilir; shell geçmişi değişiminden kaynaklanan sürekli MISS sorunu kaldırıldı ve sağlayıcı/model değişiminde otomatik invalidation sağlandı.
+  * Atomik yazım (`*.tmp.$$` + `mv`), 0 baytlık bozuk girdi temizliği, `_invalidate_cache_entry`, `CACHE_MAX_ENTRIES=500` üst sınırı ve `cache-prune` CLI komutu (`smart-execute` & `aiterm`) eklendi.
+  * Başlangıçtaki arka plan temizliği zsh `&!` ile temiz biçimde disown edildi.
+* **UI/UX İyileştirmeleri (`smart_execute_v2.zsh`, `providers.zsh`):**
+  * İnteraktif ZLE onayına `[A] Açıkla` döngüsü (komutu çalıştırmadan önce açıklatıp yeniden onay isteme) ve `_risk_badge` (`🟢 Düşük` / `🟡 Orta` / `🔴 Yüksek`) eklendi.
+  * `NO_COLOR` çevre değişkeni desteği ve non-TTY (`[[ -t 2 ]]`) spinner kontrol karakteri koruması eklendi.
+* **Azure OpenAI Desteği (`providers.zsh`):**
+  * `LLM_PROVIDER="azure"` eklendi (`AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_DEPLOYMENT`, `AZURE_OPENAI_API_VERSION`, `AZURE_OPENAI_API_KEY` / `azure_api_key` ve `api-key` başlığı). `_mask_secrets` Azure anahtarlarını ve `api-key:` başlıklarını da maskeler.
+
+### 🔧 Düzeltmeler
+* `_calculate_hash` içindeki pipe maskeleme (`sha256sum | cut`) `command -v` zinciri ve `print -rn --` ile düzeltildi; eksik araçta veya `-n` ile başlayan girdilerde boş hash üretimi önlendi.
+
+### 🧪 Testler & Dokümantasyon
+* `scripts/test.sh basic` paketi **56/56 PASS** seviyesine çıkarıldı; `scripts/test.sh performance` içine 50 cache hit ölçümü eklendi.
+* `README.md` TODO bölümü gerçek yol haritasına göre güncellendi.
+
+---
+
 ## v2.0.6 - Env Önceliği ve CLI Oturum Bütçesi Düzeltmeleri (2026-12-14)
 
 ### 🔧 Düzeltmeler
