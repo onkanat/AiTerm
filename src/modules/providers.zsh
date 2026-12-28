@@ -77,22 +77,55 @@ _extract_json_field() {
     local mode="$2"
     [[ -z "$raw" || -z "$mode" ]] && return 0
 
-    local extracted
-    extracted=$(print -r -- "$raw" | perl -0777 -ne '
-        if (/\\?"('"$mode"')\\?"\s*:\s*\\?"(.*?)(?<!\\)\\?"/s) { print $2; }
-        elsif (/\\?"('"$mode"')\\?"\s*:\s*\\?"(.*)/s) { print $2; }
-    ' 2>/dev/null)
-
-    if [[ -n "$extracted" ]]; then
-        print -r -- "$extracted" | perl -pe 's/\\n/\n/g; s/\\"/"/g; s/\\\\/\\/g' 2>/dev/null
+    # 1. Geçerli JSON ise önce jq ile doğrudan hedef modu çıkar (katı mod kontrolü:
+    # explanation modunda .command kabul edilmez; kaçışlı \" asla kırpılmaz).
+    if print -r -- "$raw" | LC_ALL=C jq -e 'type == "object"' >/dev/null 2>&1; then
+        local content
+        content=$(print -r -- "$raw" | LC_ALL=C jq -r --arg m "$mode" 'if (.[$m] | type) == "string" then .[$m] else empty end' 2>/dev/null)
+        if [[ -n "$content" ]]; then
+            print -r -- "$content"
+            return 0
+        fi
+        # Doğrudan Ollama ham zarfı ({"response": "{\"command\":...}"}) verildiyse içini çöz
+        local inner
+        inner=$(print -r -- "$raw" | LC_ALL=C jq -r 'if (.response | type) == "string" then .response else empty end' 2>/dev/null)
+        if [[ -n "$inner" && "$inner" != "$raw" ]]; then
+            _extract_json_field "$inner" "$mode"
+            return $?
+        fi
+        # Geçerli JSON ama hedef mod alanı yok -> biçim hatası (yanlış mod sızmasın)
         return 0
     fi
 
-    # Regex bulamadıysa: geçerli JSON ise jq ile, değilse hiçbir şey döndürme.
-    if print -r -- "$raw" | jq -e . >/dev/null 2>&1; then
-        local content
-        content=$(print -r -- "$raw" | jq -r --arg m "$mode" '.[$m] // .command // .explanation // .chat // .response // empty' 2>/dev/null)
-        [[ -n "$content" && "$content" != "null" ]] && echo "$content"
+    # 2. Yedek yol: thinking bloğuna gömülü veya token limitinde kesilmiş JSON.
+    # ((?:[^"\\]|\\.)*) kaçışlı tırnakları (\") tüketir, dizeyi erken kesmez.
+    local extracted
+    extracted=$(print -r -- "$raw" | MODE="$mode" perl -0777 -ne '
+        my $m = quotemeta($ENV{MODE});
+        my $v;
+        if (/"$m"\s*:\s*"((?:[^"\\]|\\.)*)"/s) {
+            $v = $1;
+        } elsif (/"$m"\s*:\s*"((?:[^"\\]|\\.)*)/s) {
+            $v = $1;
+        } elsif (/\\"$m\\"\s*:\s*\\"((?:[^"\\]|\\.)*)\\"/s) {
+            $v = $1;
+            $v =~ s/\\\\"/\\"/g;
+        }
+        if (defined $v && length($v)) {
+            $v =~ s{\\(["\\\/bfnrt]|u[0-9a-fA-F]{4})}{
+                $1 eq "n" ? "\n" :
+                $1 eq "r" ? "\r" :
+                $1 eq "t" ? "\t" :
+                $1 eq "b" ? "\b" :
+                $1 eq "f" ? "\f" :
+                $1 =~ /^u(.+)/ ? chr(hex($1)) : $1
+            }ge;
+            print $v;
+        }
+    ' 2>/dev/null)
+
+    if [[ -n "$extracted" ]]; then
+        print -r -- "$extracted"
     fi
 }
 
@@ -259,10 +292,19 @@ _call_ollama() {
 
     local full_prompt=$(_provider_prompt "$user_prompt" "$mode")
     local json_payload
-    json_payload=$(jq -n \
-        --arg model "$model" \
-        --arg prompt "$full_prompt" \
-        '{model: $model, prompt: $prompt, stream: false, format: "json"}') || return 1
+    if [[ "${OLLAMA_JSON_SCHEMA:-true}" == "true" && ( "$mode" == "command" || "$mode" == "explanation" || "$mode" == "chat" ) ]]; then
+        json_payload=$(LC_ALL=C jq -n \
+            --arg model "$model" \
+            --arg prompt "$full_prompt" \
+            --arg mode "$mode" \
+            '{model: $model, prompt: $prompt, stream: false,
+              format: {type: "object", properties: {($mode): {type: "string"}}, required: [$mode], additionalProperties: false}}') || return 1
+    else
+        json_payload=$(LC_ALL=C jq -n \
+            --arg model "$model" \
+            --arg prompt "$full_prompt" \
+            '{model: $model, prompt: $prompt, stream: false, format: "json"}') || return 1
+    fi
 
     local timeout_sec
     timeout_sec=$(_effective_llm_timeout)

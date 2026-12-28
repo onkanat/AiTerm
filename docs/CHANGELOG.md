@@ -1,5 +1,19 @@
 # Changelog - Smart Execute v2.0
 
+## v2.0.9 - Katı JSON Ayrıştırıcı, Kaçışlı Tırnak Koruması ve Ollama Şema Desteği (2026-12-28)
+
+### 🔧 Düzeltmeler
+* **`_extract_json_field` `jq` önceliği ve kaçışlı tırnak koruması (`providers.zsh`):** Geçerli JSON nesnelerinde önce `LC_ALL=C jq` ile doğrudan hedef mod çıkarılır; önceki Perl regex önceliğinin `\"` içeren komutları (`find ~/Desktop -name "*.pdf"`, `grep -rn "TODO" src/`) sessizce yarıda kesmesi giderildi.
+* **Katı mod kontrolü (`providers.zsh`):** `explanation` modunda `.command` alanı artık açıklama olarak kabul edilmiyor (çıkış `2` biçim hatası); gömülü/kesik JSON için Perl yedek yolu `((?:[^"\\]|\\.)*)` ve `s{...}{...}ge` ile düzeltildi.
+* **Ollama yapılandırılmış JSON şeması ve açıklama istemi (`providers.zsh`, `smart_execute_v2.zsh`):** `_call_ollama` varsayılan olarak mod bazlı JSON şeması (`OLLAMA_JSON_SCHEMA=true`, `required: [$mode]`, `additionalProperties: false`) gönderir; `_get_enhanced_prompt` açıklama modunu `AÇIKLANACAK KOMUT` / `COMMAND TO EXPLAIN` etiketi ve `.command` tekrarlama yasağıyla güçlendirir.
+
+### 🧪 Testler & Canlı Doğrulama
+* `scripts/test.sh basic` test paketi 63'ten **68/68 PASS** seviyesine çıkarıldı (varsayılan ve `LC_ALL=tr_TR.UTF-8`).
+* `qwen35-ajan-v29-q4_k_m.gguf` üzerinde önceden kırılan 5 senaryo canlı doğrulandı: 4 tırnaklı komut tam döndü, `explain_tr` gerçek açıklama üretti (`rc=0`).
+* **Yol haritası notu:** Ollama `/api/chat` (`system`/`user` ayrımı, KV prefix cache), `OLLAMA_THINK=false` ve kalıcı `qwen35-ajan` Modelfile adımı `v30` eğitimi ve `v31` yayını sonrasına ertelendi.
+
+---
+
 ## v2.0.8 - Güvenlik Maskeleme, Bağlamlı Cache Anahtarı, Env Önceliği ve NO_COLOR Düzeltmeleri (2026-12-14)
 
 ### 🔒 Güvenlik

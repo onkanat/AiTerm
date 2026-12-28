@@ -32,7 +32,7 @@
 - Secret masking: `_mask_secrets()` masks both env vars and `<provider>_api_key` files literally via `${(b)key_val}` plus base64/URL-safe header tokens
 - Language detection: Use `_detect_user_language()` to identify user input language
 - History context: Use `_get_recent_history()` to fetch sanitized recent terminal command history
-- JSON Extraction: Use `_extract_json_field()` (providers.zsh) — single implementation of the perl/regex field extractor used by both core and providers
+- JSON Extraction: Use `_extract_json_field()` (`providers.zsh`) — `LC_ALL=C jq`-first with strict mode matching (never accepts `.command` in `explanation` mode) and a Perl fallback for embedded/truncated JSON; `_call_ollama()` enforces mode-specific schemas via `OLLAMA_JSON_SCHEMA=true`
 
 ### Security Patterns
 

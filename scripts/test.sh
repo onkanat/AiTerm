@@ -524,6 +524,58 @@ run_tests() {
     )" "ok"
 
     echo ""
+
+    # JSON Extractor, Strict Mode & Ollama Schema Tests
+    echo "🧩 JSON Extractor & Strict Mode Tests"
+    echo "-------------------------------------"
+
+    test_assert "Valid JSON preserves escaped double quotes" "(
+        r1=\$(_extract_json_field '{\"command\":\"find ~/Desktop -name \\\"*.pdf\\\"\"}' 'command')
+        r2=\$(_extract_json_field '{\"command\":\"grep -c \\\"hata bulundu\\\" app.log\"}' 'command')
+        [[ \"\$r1\" == 'find ~/Desktop -name \"*.pdf\"' && \"\$r2\" == 'grep -c \"hata bulundu\" app.log' ]] && echo 'ok' || echo \"r1=\$r1 r2=\$r2\"
+    )" "ok"
+
+    test_assert "Embedded and truncated JSON preserves escaped double quotes" "(
+        r1=\$(_extract_json_field 'thinking... {\"command\":\"grep -rn \\\"TODO\\\" src/\"}' 'command')
+        r2=\$(_extract_json_field '{\"chat\":\"line1\\n\\\"quoted\\\"' 'chat')
+        expected_r2=\$(printf 'line1\n\"quoted\"')
+        [[ \"\$r1\" == 'grep -rn \"TODO\" src/' && \"\$r2\" == \"\$expected_r2\" ]] && echo 'ok' || echo \"r1=[\$r1] r2=[\$r2] exp=[\$expected_r2]\"
+    )" "ok"
+
+    test_assert "Strict mode rejects .command field in explanation mode" "(
+        raw='{\"response\":\"{\\\"command\\\":\\\"rm -rf /tmp/x\\\"}\"}'
+        out=\$(_parse_provider_response 'ollama' \"\$raw\" 'explanation'); rc=\$?
+        [[ \$rc -eq 2 && -z \"\$out\" ]] && echo 'ok' || echo \"rc=\$rc out=\$out\"
+    )" "ok"
+
+    test_assert "Ollama sends mode-specific JSON schema and honors OLLAMA_JSON_SCHEMA=false" "(
+        curl_body=\"\$SMART_EXECUTE_CONFIG_DIR/ollama_body.json\"
+        curl() {
+            local prev=''
+            for a in \"\$@\"; do
+                [[ \"\$prev\" == '-d' ]] && print -r -- \"\$a\" > \"\$curl_body\"
+                prev=\"\$a\"
+            done
+            print -r -- '{\"response\":\"{\\\"explanation\\\":\\\"ok\\\"}\"}'
+        }
+        OLLAMA_JSON_SCHEMA=true _call_ollama 'find .' 'explanation' 'localhost' >/dev/null
+        LC_ALL=C jq -e '.format.type == \"object\" and .format.required == [\"explanation\"] and .format.additionalProperties == false' \"\$curl_body\" >/dev/null || exit 91
+        OLLAMA_JSON_SCHEMA=true _call_ollama 'list' 'command' 'localhost' >/dev/null
+        LC_ALL=C jq -e '.format.required == [\"command\"]' \"\$curl_body\" >/dev/null || exit 92
+        OLLAMA_JSON_SCHEMA=false _call_ollama 'list' 'command' 'localhost' >/dev/null
+        LC_ALL=C jq -e '.format == \"json\"' \"\$curl_body\" >/dev/null || exit 93
+        echo 'ok'
+    )" "ok"
+
+    test_assert "Enhanced prompt labels explanation mode distinctly" "(
+        SMART_EXECUTE_LANG=en
+        p_en=\$(_get_enhanced_prompt 'find . -delete' 'explanation')
+        SMART_EXECUTE_LANG=tr
+        p_tr=\$(_get_enhanced_prompt 'find . -delete' 'explanation')
+        [[ \"\$p_en\" == *'COMMAND TO EXPLAIN:'* && \"\$p_tr\" == *'AÇIKLANACAK KOMUT:'* ]] && echo 'ok' || echo 'fail'
+    )" "ok"
+
+    echo ""
     
     # Sonuçları göster
     echo "📊 Test Results"

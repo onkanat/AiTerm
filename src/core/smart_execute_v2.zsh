@@ -169,6 +169,7 @@ _smart_load_config() {
 LLM_URL="http://localhost:11434/api/generate"
 LLM_MODEL="gemma3:1b-it-qat"
 LLM_TIMEOUT=60
+OLLAMA_JSON_SCHEMA="${OLLAMA_JSON_SCHEMA:-true}"
 LLM_PROVIDER="ollama"
 FALLBACK_PROVIDER="ollama"
 SMART_EXECUTE_LANG="auto"
@@ -377,9 +378,9 @@ _get_enhanced_prompt() {
         fi
     elif [[ "$mode" == "explanation" ]]; then
         if [[ "$lang" == "tr" ]]; then
-            mode_instruction=$'\nKullanıcı bir komutun açıklamasını istiyor. {"explanation": "..."} formatında yanıt ver.'
+            mode_instruction=$'\nMOD: AÇIKLAMA. Verilen komutu çalıştırma veya {"command":...} olarak tekrarlama; ne yaptığını kısaca Türkçe açıkla. SADECE {"explanation": "..."} formatında yanıt ver.'
         else
-            mode_instruction=$'\nUser wants a command explanation. Respond in {"explanation": "..."} format.'
+            mode_instruction=$'\nMODE: EXPLANATION. Do NOT echo the command in {"command":...}; explain concisely what it does. Respond ONLY in {"explanation": "..."} format.'
         fi
     else
         if [[ "$lang" == "tr" ]]; then
@@ -392,7 +393,13 @@ _get_enhanced_prompt() {
     # KULLANICI İSTEĞİ prompt'a mutlaka eklenir: dinamik prompt refaktöründe istek
     # düşürülüyordu ve model yalnızca ortam bağlamını görüyordu (istek 0 kez geçiyordu).
     local request_label
-    if [[ "$lang" == "tr" ]]; then
+    if [[ "$mode" == "explanation" ]]; then
+        if [[ "$lang" == "tr" ]]; then
+            request_label="AÇIKLANACAK KOMUT"
+        else
+            request_label="COMMAND TO EXPLAIN"
+        fi
+    elif [[ "$lang" == "tr" ]]; then
         request_label="KULLANICI İSTEĞİ"
     else
         request_label="USER REQUEST"
