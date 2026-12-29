@@ -26,13 +26,13 @@
 - Global variables: Use `typeset -g` for global scope
 - Error handling: Use `set -e` in install scripts, check command existence with `command -v`
 - Logging: Use `_smart_log()` function for consistent logging format
-- Prompt generation: Use `_get_enhanced_prompt()` to dynamically compile system messages with dynamic environment context
+- Prompt generation: Use `_get_system_prompt()` / `_get_user_prompt()` (joined by `_get_enhanced_prompt()`) so Ollama `/api/chat` keeps a cacheable system prefix and includes macOS BSD hints (`sed -i ''`, `lsof -i :PORT`, `stat -f`)
 - Cache keys: Use `_build_cache_key()` (`provider|model|mode|pwd|last_cmd|last_exit|user_prompt`, capped by `CACHE_MAX_ENTRIES`) and pass a single precomputed hash in `_call_llm()`; `_smart_record_last_exit` tracks `$_SMART_LAST_EXIT` via `precmd_functions`
 - UI output: Respect `NO_COLOR` across all runtime messages (`_se_ansi()`, `_risk_badge()`, `security.zsh`, `providers.zsh`) and guard terminal spinners on `[[ -t 2 ]]`
 - Secret masking: `_mask_secrets()` masks both env vars and `<provider>_api_key` files literally via `${(b)key_val}` plus base64/URL-safe header tokens
 - Language detection: Use `_detect_user_language()` to identify user input language
 - History context: Use `_get_recent_history()` to fetch sanitized recent terminal command history
-- JSON Extraction: Use `_extract_json_field()` (`providers.zsh`) — `LC_ALL=C jq`-first with strict mode matching (never accepts `.command` in `explanation` mode) and a Perl fallback for embedded/truncated JSON; `_call_ollama()` enforces mode-specific schemas via `OLLAMA_JSON_SCHEMA=true`
+- JSON Extraction: Use `_extract_json_field()` (`providers.zsh`) — `LC_ALL=C jq`-first with strict mode matching (never accepts `.command` in `explanation` mode) and a Perl fallback for embedded/truncated JSON; `_call_ollama()` defaults to `/api/chat` (`OLLAMA_API_MODE=chat`), `OLLAMA_THINK=false`, and mode-specific schemas via `OLLAMA_JSON_SCHEMA=true` (`config/Modelfile.qwen35-ajan` ships the `qwen35-ajan` v29 template)
 
 ### Security Patterns
 

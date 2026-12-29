@@ -576,6 +576,64 @@ run_tests() {
     )" "ok"
 
     echo ""
+
+    # Ollama /api/chat, OLLAMA_THINK & macOS BSD Tests
+    echo "⚡ Ollama /api/chat & qwen35-ajan Compatibility Tests"
+    echo "---------------------------------------------------"
+
+    test_assert "Ollama default uses /api/chat with separated messages and think:false" "(
+        curl_log=\"\$SMART_EXECUTE_CONFIG_DIR/ollama_chat_args.txt\"
+        curl_body=\"\$SMART_EXECUTE_CONFIG_DIR/ollama_chat_body.json\"
+        curl() {
+            local prev=''
+            printf '%s\n' \"\$@\" > \"\$curl_log\"
+            for a in \"\$@\"; do
+                [[ \"\$prev\" == '-d' ]] && print -r -- \"\$a\" > \"\$curl_body\"
+                prev=\"\$a\"
+            done
+            print -r -- '{\"message\":{\"content\":\"{\\\"command\\\":\\\"lsof -i :8080\\\"}\"}}'
+        }
+        unset OLLAMA_API_MODE OLLAMA_THINK
+        LLM_URL='http://localhost:11434/api/generate' _call_ollama 'port 8080' 'command' 'localhost' >/dev/null
+        grep -q '^http://localhost:11434/api/chat$' \"\$curl_log\" || exit 91
+        LC_ALL=C jq -e '.think == false and (.messages | length == 2) and .messages[0].role == \"system\" and .messages[1].role == \"user\" and .format.required == [\"command\"]' \"\$curl_body\" >/dev/null || exit 92
+        echo 'ok'
+    )" "ok"
+
+    test_assert "Ollama generate mode with think:auto posts to /api/generate without think" "(
+        curl_log=\"\$SMART_EXECUTE_CONFIG_DIR/ollama_gen_args.txt\"
+        curl_body=\"\$SMART_EXECUTE_CONFIG_DIR/ollama_gen_body.json\"
+        curl() {
+            local prev=''
+            printf '%s\n' \"\$@\" > \"\$curl_log\"
+            for a in \"\$@\"; do
+                [[ \"\$prev\" == '-d' ]] && print -r -- \"\$a\" > \"\$curl_body\"
+                prev=\"\$a\"
+            done
+            print -r -- '{\"response\":\"{\\\"command\\\":\\\"pwd\\\"}\"}'
+        }
+        OLLAMA_API_MODE=generate OLLAMA_THINK=auto LLM_URL='http://localhost:11434/api/chat' _call_ollama 'pwd' 'command' 'localhost' >/dev/null
+        grep -q '^http://localhost:11434/api/generate$' \"\$curl_log\" || exit 91
+        LC_ALL=C jq -e 'has(\"prompt\") and (has(\"think\") | not)' \"\$curl_body\" >/dev/null || exit 92
+        echo 'ok'
+    )" "ok"
+
+    test_assert "Ollama /api/chat response parses cleanly and rejects mismatched mode" "(
+        raw='{\"message\":{\"content\":\"{\\\"command\\\":\\\"lsof -i :8080\\\"}\"}}'
+        ok_out=\$(_parse_provider_response 'ollama' \"\$raw\" 'command'); ok_rc=\$?
+        bad_out=\$(_parse_provider_response 'ollama' \"\$raw\" 'explanation'); bad_rc=\$?
+        [[ \$ok_rc -eq 0 && \"\$ok_out\" == 'lsof -i :8080' && \$bad_rc -eq 2 && -z \"\$bad_out\" ]] && echo 'ok' || echo \"ok=\$ok_rc bad=\$bad_rc\"
+    )" "ok"
+
+    test_assert "System prompt includes macOS BSD hints" "(
+        SMART_EXECUTE_LANG=tr
+        sp_tr=\$(_get_system_prompt 'test' 'command')
+        SMART_EXECUTE_LANG=en
+        sp_en=\$(_get_system_prompt 'test' 'command')
+        [[ \"\$sp_tr\" == *\"sed -i ''\"* && \"\$sp_tr\" == *'lsof -i :PORT'* && \"\$sp_en\" == *\"sed -i ''\"* && \"\$sp_en\" == *'lsof -i :PORT'* ]] && echo 'ok' || echo 'fail'
+    )" "ok"
+
+    echo ""
     
     # Sonuçları göster
     echo "📊 Test Results"

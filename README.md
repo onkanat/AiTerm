@@ -247,6 +247,8 @@ aiterm ask "masaüstündeki txt dosyalarını bul"
 | `MAX_COST_PER_SESSION` | `0` | Tahmini USD maliyet sınırı (`0` = sınırsız; `LLM_INPUT_COST_PER_1M` / `LLM_OUTPUT_COST_PER_1M` ile özelleştirilebilir) |
 | `MAX_FORMAT_RETRIES` | `2` | Bozuk JSON yanıtında aynı sağlayıcıya düzeltme yönergesiyle yeniden deneme sayısı |
 | `MAX_FORMAT_ERRORS` | `3` | Ardışık biçim hatası eşiği; aşılınca `/komut` elle yazma önerisiyle durur |
+| `OLLAMA_API_MODE` | `chat` | `chat` (`/api/chat`, `system`/`user` ayrı → KV prefix cache) veya `generate` |
+| `OLLAMA_THINK` | `false` | Ollama düşünme modu (`false`, `true` veya `auto`) |
 | `OLLAMA_JSON_SCHEMA` | `true` | Ollama'da mod bazlı katı JSON şeması (`required: [mode]`) gönderir |
 | `SMART_EXECUTE_TRACE` | `0` | `1` veya `true` iken anahtar maskeli JSONL iz kaydını açar |
 | `SMART_EXECUTE_TRACE_FILE` | `""` | İz dosyası yolu (boşsa `$SMART_EXECUTE_CONFIG_DIR/trace.jsonl`) |
@@ -272,6 +274,14 @@ export AZURE_OPENAI_DEPLOYMENT="gpt-4o-mini"
 # AZURE_OPENAI_MODEL="gpt-4o-mini"          # Opsiyonel maliyet tahmini modeli
 export AZURE_OPENAI_API_KEY="your-azure-key"   # veya ~/.config/smart_execute/azure_api_key (600)
 aiterm ask "son 10 log satırını göster"
+```
+
+#### `qwen35-ajan` (v29) Yerel Kurulumu:
+
+```bash
+# GGUF dosyasını (onkanat/qwen35-ajan, v29) indirdikten sonra:
+ollama create qwen35-ajan-aiterm -f config/Modelfile.qwen35-ajan
+LLM_MODEL="qwen35-ajan-aiterm" aiterm ask "masaüstündeki pdf dosyalarını bul"
 ```
 
 ---
@@ -364,10 +374,9 @@ Bu açık kaynak bir projedir. Katkılarınızı memnuniyetle karşılarız, anc
 
 ## 🚧 Yol Haritası ve Gelecek Geliştirmeler
 
-Aşağıdaki liste yalnızca kod tabanında **henüz uygulanmamış** kalemleri içerir (önbellek anahtarlama/temizlik, `[A] Açıkla` önizleme, `NO_COLOR`/non-TTY koruma, oturum bütçesi, biçim-hatası eşiği, maskeli JSONL iz kaydı ve Azure OpenAI desteği tamamlandı):
+Aşağıdaki liste yalnızca kod tabanında **henüz uygulanmamış** kalemleri içerir (önbellek anahtarlama/temizlik, `[A] Açıkla` önizleme, `NO_COLOR`/non-TTY koruma, oturum bütçesi, biçim-hatası eşiği, maskeli JSONL iz kaydı, Azure OpenAI desteği ve `qwen35-ajan` / Ollama `/api/chat` uyumu tamamlandı):
 
 ### Orta Öncelik
-- **`qwen35-ajan` Derin Uyumu (`v31` sonrası):** Ollama `/api/chat` (`system`/`user` ayrımı, KV prefix cache), `OLLAMA_THINK=false` ve kalıcı `qwen35-ajan` Modelfile paketi (`v30` eğitimi ve `v31` yayını sonrasında uygulanmak üzere planlandı).
 - **Kurulum Sihirbazı Genişletme:** `smart-execute setup` akışına Azure OpenAI ve `OPENAI_BASE_URL` seçeneklerinin eklenmesi.
 - **Bash/Fish Özellik Eşitliği:** `cross_shell.zsh` altında bash/fish oturumları için `[A] Açıkla` ve risk rozeti önizleme paritesi.
 

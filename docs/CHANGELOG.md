@@ -1,5 +1,21 @@
 # Changelog - Smart Execute v2.0
 
+## v2.0.10 - Ollama /api/chat (KV Cache), OLLAMA_THINK, macOS BSD İstemi ve qwen35-ajan Uyumu (2026-12-29)
+
+### 🚀 Yeni Özellikler
+* **Ollama `/api/chat` ve `OLLAMA_THINK` (`providers.zsh`, `smart_execute_v2.zsh`, `config/security.conf`, `wizard.zsh`):**
+  * Varsayılan `OLLAMA_API_MODE="chat"` olarak `/api/chat` ucuna geçildi (`system` ve `user` mesajları `_get_system_prompt()` / `_get_user_prompt()` ile ayrıldı; Ollama KV prefix cache sayesinde yerel komut gecikmesi belirgin şekilde azalır). Klasik mod için `OLLAMA_API_MODE=generate` korunur.
+  * `OLLAMA_THINK="false"` varsayılanı eklendi (`false`, `true`, `auto`) — Qwen3.5 gibi modellerde düşünme bloğu kaynaklı gecikme ve token tükenmesini önler.
+  * `_parse_provider_response` hem `.message.content` (`/api/chat`) hem `.response` (`/api/generate`) alanlarını çözer.
+* **macOS BSD İstemi:** `SYSTEM_MESSAGE_TR` ve `SYSTEM_MESSAGE_EN` içine `sed -i ''`, `lsof -i :PORT` ve `stat -f` ipuçları eklendi.
+* **`config/Modelfile.qwen35-ajan`:** `onkanat/qwen35-ajan` (`v29`, `pass@1 0,822`) için gömülü `<tool_call>` `SYSTEM` istemi ve `stop "</tool_call>"` kısıtı kaldırılmış, `num_predict 512` ayarlı Modelfile şablonu eklendi.
+
+### 🧪 Testler
+* `scripts/test.sh basic` test paketi 68'den **72/72 PASS** seviyesine çıkarıldı (varsayılan ve `LC_ALL=tr_TR.UTF-8`).
+* `qwen35-ajan-aiterm` yerel Ollama'ya kaydedildi ve AiTerm üzerinden canlı doğrulandı.
+
+---
+
 ## v2.0.9 - Katı JSON Ayrıştırıcı, Kaçışlı Tırnak Koruması ve Ollama Şema Desteği (2026-12-28)
 
 ### 🔧 Düzeltmeler

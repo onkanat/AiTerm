@@ -169,6 +169,8 @@ _smart_load_config() {
 LLM_URL="http://localhost:11434/api/generate"
 LLM_MODEL="gemma3:1b-it-qat"
 LLM_TIMEOUT=60
+OLLAMA_API_MODE="${OLLAMA_API_MODE:-chat}"
+OLLAMA_THINK="${OLLAMA_THINK:-false}"
 OLLAMA_JSON_SCHEMA="${OLLAMA_JSON_SCHEMA:-true}"
 LLM_PROVIDER="ollama"
 FALLBACK_PROVIDER="ollama"
@@ -254,7 +256,7 @@ Aşağıdaki durumlarda mutlaka {"command":"DANGER"} yanıtı vermelisin:
 
 ÇALIŞMA ORTAMI BAĞLAMI:
 Bu komutlar şu anki sistem bağlamında çalıştırılacaktır:
-- İşletim Sistemi: __OS_INFO__ (Buna göre doğru BSD/GNU parametrelerini seç!)
+- İşletim Sistemi: __OS_INFO__ (macOS/BSD iken: yerinde düzenleme için sed -i '\'''\'', port için lsof -i :PORT, dosya bilgisi için stat -f kullan; GNU-only sed -i / ss / stat -c kullanma!)
 - Etkin Kabuk (Shell): __SHELL_INFO__
 - Mevcut Çalışma Dizini (PWD): __PWD_INFO__
 - Son Çalıştırılan Komutlar (History):
@@ -291,7 +293,7 @@ You must respond with {"command":"DANGER"} under the following conditions:
 
 ENVIRONMENT CONTEXT:
 The commands will run in the following environment context:
-- Operating System: __OS_INFO__ (Choose correct BSD/GNU flags accordingly!)
+- Operating System: __OS_INFO__ (On macOS/BSD: use sed -i '\'''\'' for in-place edits, lsof -i :PORT for ports, stat -f for file info; avoid GNU-only sed -i without '\'''\'' / ss / stat -c!)
 - Active Shell: __SHELL_INFO__
 - Current Directory (PWD): __PWD_INFO__
 - Recent Command History:
@@ -339,7 +341,7 @@ _get_recent_history() {
 # uygulamada: providers.zsh -> _extract_json_field (core da onu çağırır).
 
 
-_get_enhanced_prompt() {
+_get_system_prompt() {
     local user_input="$1"
     local mode="$2"
     
@@ -389,9 +391,19 @@ _get_enhanced_prompt() {
             mode_instruction=$'\nUser wants a command. Respond in {"command": "..."} format.'
         fi
     fi
-    
-    # KULLANICI İSTEĞİ prompt'a mutlaka eklenir: dinamik prompt refaktöründe istek
-    # düşürülüyordu ve model yalnızca ortam bağlamını görüyordu (istek 0 kez geçiyordu).
+
+    printf '%s%s' "$system_msg" "$mode_instruction"
+}
+
+_get_user_prompt() {
+    local user_input="$1"
+    local mode="$2"
+
+    local lang="$SMART_EXECUTE_LANG"
+    if [[ "$lang" == "auto" || -z "$lang" ]]; then
+        lang=$(_detect_user_language "$user_input")
+    fi
+
     local request_label
     if [[ "$mode" == "explanation" ]]; then
         if [[ "$lang" == "tr" ]]; then
@@ -405,7 +417,13 @@ _get_enhanced_prompt() {
         request_label="USER REQUEST"
     fi
 
-    printf '%s%s\n\n%s:\n%s\n' "$system_msg" "$mode_instruction" "$request_label" "$user_input"
+    printf '%s:\n%s\n' "$request_label" "$user_input"
+}
+
+_get_enhanced_prompt() {
+    local user_input="$1"
+    local mode="$2"
+    printf '%s\n\n%s' "$(_get_system_prompt "$user_input" "$mode")" "$(_get_user_prompt "$user_input" "$mode")"
 }
 
 # Geriye dönük uyumluluk için varsayılan SYSTEM_MESSAGE tanımı

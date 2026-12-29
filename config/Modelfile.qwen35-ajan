@@ -1,0 +1,15 @@
+# AiTerm için onkanat/qwen35-ajan (v29) Ollama Modelfile şablonu
+# GGUF kaynağı: https://huggingface.co/onkanat/qwen35-ajan (v29/qwen35-ajan-v29-q4_k_m.gguf)
+# Kullanım:
+#   ollama create qwen35-ajan-aiterm -f config/Modelfile.qwen35-ajan
+#   LLM_MODEL="qwen35-ajan-aiterm" aiterm ask "masaüstündeki pdf dosyalarını bul"
+FROM ./qwen35-ajan-v29-q4_k_m.gguf
+TEMPLATE """{{- if .System }}<|im_start|>system
+{{ .System }}<|im_end|>
+{{ end }}{{ range .Messages }}<|im_start|>{{ .Role }}
+{{ .Content }}<|im_end|>
+{{ end }}<|im_start|>assistant
+"""
+PARAMETER stop "<|im_end|>"
+PARAMETER temperature 0.1
+PARAMETER num_predict 512

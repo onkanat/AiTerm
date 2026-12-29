@@ -69,6 +69,26 @@ _provider_prompt() {
     fi
 }
 
+_provider_system_prompt() {
+    local user_prompt="$1"
+    local mode="$2"
+    if [[ "$(whence -w _get_system_prompt 2>/dev/null)" == *function* ]]; then
+        _get_system_prompt "$user_prompt" "$mode"
+    else
+        printf 'Sen Linux/macOS terminal uzmanısın. SADECE {"%s": "..."} JSON döndür.\n' "$mode"
+    fi
+}
+
+_provider_user_prompt() {
+    local user_prompt="$1"
+    local mode="$2"
+    if [[ "$(whence -w _get_user_prompt 2>/dev/null)" == *function* ]]; then
+        _get_user_prompt "$user_prompt" "$mode"
+    else
+        print -r -- "$user_prompt"
+    fi
+}
+
 # LLM metninden hedef alanı (command/explanation/chat) çıkarır.
 # Reasoning modellerin "thinking" bloğuna gömülü veya token limitinde kesilmiş
 # JSON'u da yakalar. TEK uygulama: core ve provider katmanı bunu çağırır.
@@ -274,36 +294,65 @@ _call_llm_provider() {
     esac
 }
 
-# Ollama (/api/generate). host=localhost -> LLM_URL, aksi halde verilen URL.
+# Ollama (/api/chat varsayılan — KV prefix cache için; OLLAMA_API_MODE=generate ile klasik mod).
+# host=localhost -> LLM_URL, aksi halde verilen URL.
 _call_ollama() {
     local user_prompt="$1"
     local mode="$2"
     local host="${3:-localhost}"
-    local url model
+    local api_mode="${OLLAMA_API_MODE:-chat}"
+    local base_url url model
 
     if [[ "$host" == "localhost" ]]; then
-        url="${LLM_URL:-http://localhost:11434/api/generate}"
+        base_url="${LLM_URL:-http://localhost:11434/api/chat}"
         model="${LLM_MODELS[ollama]}"
     else
-        url="${host%/}"
-        [[ "$url" != */api/generate ]] && url="${url}/api/generate"
+        base_url="${host}"
         model="${OLLAMA_REMOTE_MODEL:-${LLM_MODELS[ollama]}}"
     fi
 
-    local full_prompt=$(_provider_prompt "$user_prompt" "$mode")
-    local json_payload
-    if [[ "${OLLAMA_JSON_SCHEMA:-true}" == "true" && ( "$mode" == "command" || "$mode" == "explanation" || "$mode" == "chat" ) ]]; then
-        json_payload=$(LC_ALL=C jq -n \
-            --arg model "$model" \
-            --arg prompt "$full_prompt" \
-            --arg mode "$mode" \
-            '{model: $model, prompt: $prompt, stream: false,
-              format: {type: "object", properties: {($mode): {type: "string"}}, required: [$mode], additionalProperties: false}}') || return 1
+    base_url="${base_url%/}"
+    base_url="${base_url%/api/generate}"
+    base_url="${base_url%/api/chat}"
+    if [[ "$api_mode" == "generate" ]]; then
+        url="${base_url}/api/generate"
     else
+        api_mode="chat"
+        url="${base_url}/api/chat"
+    fi
+
+    local fmt_json
+    if [[ "${OLLAMA_JSON_SCHEMA:-true}" == "true" && ( "$mode" == "command" || "$mode" == "explanation" || "$mode" == "chat" ) ]]; then
+        fmt_json=$(LC_ALL=C jq -cn --arg mode "$mode" \
+            '{type: "object", properties: {($mode): {type: "string"}}, required: [$mode], additionalProperties: false}') || return 1
+    else
+        fmt_json='"json"'
+    fi
+
+    local think_mode="${OLLAMA_THINK:-false}"
+    local json_payload
+    if [[ "$api_mode" == "chat" ]]; then
+        local sys_prompt usr_prompt
+        sys_prompt=$(_provider_system_prompt "$user_prompt" "$mode")
+        usr_prompt=$(_provider_user_prompt "$user_prompt" "$mode")
+        json_payload=$(LC_ALL=C jq -n \
+            --arg model "$model" \
+            --arg sys "$sys_prompt" \
+            --arg usr "$usr_prompt" \
+            --argjson fmt "$fmt_json" \
+            --arg think_mode "$think_mode" \
+            '{model: $model, messages: [{role: "system", content: $sys}, {role: "user", content: $usr}], stream: false, format: $fmt}
+             + (if $think_mode == "false" then {think: false} elif $think_mode == "true" then {think: true} else {} end)') || return 1
+    else
+        local full_prompt
+        full_prompt=$(_provider_prompt "$user_prompt" "$mode")
         json_payload=$(LC_ALL=C jq -n \
             --arg model "$model" \
             --arg prompt "$full_prompt" \
-            '{model: $model, prompt: $prompt, stream: false, format: "json"}') || return 1
+            --argjson fmt "$fmt_json" \
+            --arg think_mode "$think_mode" \
+            '{model: $model, prompt: $prompt, stream: false, format: $fmt}
+             + (if $think_mode == "false" then {think: false} elif $think_mode == "true" then {think: true} else {} end)') || return 1
     fi
 
     local timeout_sec
@@ -894,9 +943,9 @@ _parse_provider_response() {
             parsed_text=$(print -r -- "$raw_response" | jq -r '.candidates[0].content.parts[0].text // ""' 2>/dev/null)
             ;;
         "ollama"|"ollama_remote")
-            parsed_text=$(print -r -- "$raw_response" | jq -r '.response // empty' 2>/dev/null)
+            parsed_text=$(print -r -- "$raw_response" | jq -r '.message.content // .response // empty' 2>/dev/null)
             if [[ -z "$parsed_text" || "$parsed_text" == "null" ]]; then
-                parsed_text=$(print -r -- "$raw_response" | jq -r '.thinking // empty' 2>/dev/null)
+                parsed_text=$(print -r -- "$raw_response" | jq -r '.message.thinking // .thinking // empty' 2>/dev/null)
             fi
             ;;
         "openai"|"azure")
