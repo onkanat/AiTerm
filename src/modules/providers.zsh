@@ -31,6 +31,99 @@ _refresh_model_map() {
 
 # --- Yardımcılar -------------------------------------------------------------
 
+# URL şema/host doğrulaması (SSRF, file://, gömülü kimlik ve curl option injection önleme)
+_validate_http_url() {
+    local url="$1"
+    local require_https="${2:-0}"
+    [[ -n "$url" ]] || return 1
+    [[ "$url" == -* ]] && return 1
+    [[ "$url" == http://* || "$url" == https://* ]] || return 1
+    [[ "$url" == *[[:space:]]* || "$url" == *$'\r'* || "$url" == *$'\n'* ]] && return 1
+    local rest="${url#http://}"
+    rest="${rest#https://}"
+    local authority="${rest%%/*}"
+    authority="${authority%%\?*}"
+    authority="${authority%%#*}"
+    [[ -n "$authority" && "$authority" != *@* ]] || return 1
+    local _auth_re='^([A-Za-z0-9._-]+|\[[0-9A-Fa-f:]+\])(:[0-9]+)?$'
+    [[ "$authority" =~ $_auth_re ]] || return 1
+    local host="${authority%%:*}"
+    if [[ "$require_https" == "1" && "$url" == http://* ]]; then
+        case "$host" in
+            localhost|127.*|"[::1]"|::1) ;;
+            *) return 1 ;;
+        esac
+    fi
+    return 0
+}
+
+# Model / deployment / api-version URL yol parçası doğrulaması
+_validate_url_segment() {
+    local seg="$1"
+    [[ -n "$seg" ]] || return 1
+    [[ "$seg" == *..* || "$seg" == *\?* || "$seg" == *#* || "$seg" == *[[:space:]]* ]] && return 1
+    local _seg_re='^[A-Za-z0-9._:@/-]+$'
+    [[ "$seg" =~ $_seg_re ]]
+}
+
+# SMART_EXECUTE_CURL_OPTS beyaz-liste süzgeci (yalnız güvenli taşıma bayrakları)
+_safe_curl_opts() {
+    local raw="${SMART_EXECUTE_CURL_OPTS:-}"
+    [[ -z "$raw" ]] && return 0
+    local opt
+    for opt in ${=raw}; do
+        case "$opt" in
+            --ipv4|--ipv6|-4|-6|--http1.1|--http2|--compressed)
+                print -r -- "$opt"
+                ;;
+        esac
+    done
+}
+
+# Güvenli curl POST: hassas başlıklar (API anahtarı) ve JSON gövde argv'da (ps) görünmez.
+_curl_secure_post() {
+    local url="$1"
+    local timeout_sec="$2"
+    local json_payload="$3"
+    shift 3
+    local -a extra_headers=("$@")
+
+    _validate_http_url "$url" 0 || {
+        _audit_log "SECURITY" "INVALID_PROVIDER_URL" "$url"
+        return 1
+    }
+
+    local -a c_opts=()
+    local o
+    while IFS= read -r o; do
+        [[ -n "$o" ]] && c_opts+=("$o")
+    done < <(_safe_curl_opts)
+
+    local tmp_dir
+    tmp_dir=$(umask 077; mktemp -d "${TMPDIR:-/tmp}/aiterm_curl.XXXXXX") || return 1
+    chmod 700 "$tmp_dir" 2>/dev/null || true
+    local cfg_file="$tmp_dir/curl.cfg"
+    local body_file="$tmp_dir/body.json"
+    {
+        print -r -- 'header = "Content-Type: application/json"'
+        local hdr safe_hdr
+        for hdr in "${extra_headers[@]}"; do
+            [[ "$hdr" == *$'\n'* || "$hdr" == *$'\r'* ]] && { rm -rf "$tmp_dir"; return 1; }
+            safe_hdr="${hdr//\\/\\\\}"
+            safe_hdr="${safe_hdr//\"/\\\"}"
+            print -r -- "header = \"${safe_hdr}\""
+        done
+    } > "$cfg_file"
+    print -rn -- "$json_payload" > "$body_file"
+    chmod 600 "$cfg_file" "$body_file" 2>/dev/null || true
+
+    local rc=0
+    curl "${c_opts[@]}" -s --proto '=http,https' --proto-redir '=https' --connect-timeout 5 --max-filesize 2097152 \
+        --max-time "$timeout_sec" -X POST --config "$cfg_file" --data-binary "@$body_file" -- "$url" || rc=$?
+    rm -rf "$tmp_dir"
+    return $rc
+}
+
 # Uzak (LAN) Ollama adresi tamamen yapılandırmadan gelir; gömülü IP yoktur.
 # Tanımlı değilse uzak sağlayıcı fallback zincirine hiç girmez.
 _ollama_remote_url() {
@@ -117,15 +210,16 @@ _extract_json_field() {
         return 0
     fi
 
-    # 2. Yedek yol: thinking bloğuna gömülü veya token limitinde kesilmiş JSON.
+    # 2. Yedek yol: thinking bloğuna gömülü JSON (command modunda kesik JSON reddedilir).
     # ((?:[^"\\]|\\.)*) kaçışlı tırnakları (\") tüketir, dizeyi erken kesmez.
     local extracted
     extracted=$(print -r -- "$raw" | MODE="$mode" perl -0777 -ne '
+        binmode STDOUT, ":utf8";
         my $m = quotemeta($ENV{MODE});
         my $v;
         if (/"$m"\s*:\s*"((?:[^"\\]|\\.)*)"/s) {
             $v = $1;
-        } elsif (/"$m"\s*:\s*"((?:[^"\\]|\\.)*)/s) {
+        } elsif ($ENV{MODE} ne "command" && /"$m"\s*:\s*"((?:[^"\\]|\\.)*)/s) {
             $v = $1;
         } elsif (/\\"$m\\"\s*:\s*\\"((?:[^"\\]|\\.)*)\\"/s) {
             $v = $1;
@@ -140,6 +234,7 @@ _extract_json_field() {
                 $1 eq "f" ? "\f" :
                 $1 =~ /^u(.+)/ ? chr(hex($1)) : $1
             }ge;
+            $v =~ s/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]//g;
             print $v;
         }
     ' 2>/dev/null)
@@ -357,9 +452,7 @@ _call_ollama() {
 
     local timeout_sec
     timeout_sec=$(_effective_llm_timeout)
-    curl ${=SMART_EXECUTE_CURL_OPTS} -s --max-time "$timeout_sec" -X POST "$url" \
-        -H "Content-Type: application/json" \
-        -d "$json_payload"
+    _curl_secure_post "$url" "$timeout_sec" "$json_payload"
 }
 
 # OpenAI Chat Completions (OPENAI_BASE_URL ile uyumlu uçlara yönlendirilebilir)
@@ -374,6 +467,14 @@ _call_openai() {
 
     local full_prompt=$(_provider_prompt "$user_prompt" "$mode")
     local url=$(_openai_url)
+
+    # Gerçek anahtarı loopback-dışı düz HTTP ucuna gönderme (opt-in hariç)
+    if [[ "$key" != "dummy" && "${OPENAI_ALLOW_INSECURE_HTTP:-0}" != "1" ]]; then
+        if ! _validate_http_url "$url" 1; then
+            _audit_log "SECURITY" "OPENAI_INSECURE_HTTP_BLOCKED" "url=$url"
+            return 1
+        fi
+    fi
 
     # response_format yalnız gerçek OpenAI ucunda varsayılan; uyumlu uçlarda
     # (Ollama /v1 gibi) OPENAI_JSON_MODE=true ile açıkça istenir.
@@ -394,10 +495,7 @@ _call_openai() {
 
     local timeout_sec
     timeout_sec=$(_effective_llm_timeout)
-    curl ${=SMART_EXECUTE_CURL_OPTS} -s --max-time "$timeout_sec" -X POST "$url" \
-        -H "Content-Type: application/json" \
-        -H "Authorization: Bearer ${key}" \
-        -d "$json_payload"
+    _curl_secure_post "$url" "$timeout_sec" "$json_payload" "Authorization: Bearer ${key}"
 }
 
 # Azure OpenAI Chat Completions (api-key başlığı + deployment URL)
@@ -405,17 +503,29 @@ _call_azure() {
     local user_prompt="$1"
     local mode="$2"
     local key
-    key=$(_resolve_api_key AZURE_OPENAI_API_KEY azure_api_key) || \
-        key=$(_resolve_api_key OPENAI_API_KEY openai_api_key) || {
+    key=$(_resolve_api_key AZURE_OPENAI_API_KEY azure_api_key) || {
         _audit_log "ERROR" "AZURE_NO_API_KEY" "AZURE_OPENAI_API_KEY veya azure_api_key dosyası yok"
         return 1
     }
+
+    if [[ -n "${AZURE_OPENAI_DEPLOYMENT:-}" ]] && ! _validate_url_segment "$AZURE_OPENAI_DEPLOYMENT"; then
+        _audit_log "SECURITY" "AZURE_INVALID_DEPLOYMENT" "$AZURE_OPENAI_DEPLOYMENT"
+        return 1
+    fi
+    if [[ -n "${AZURE_OPENAI_API_VERSION:-}" ]] && ! _validate_url_segment "$AZURE_OPENAI_API_VERSION"; then
+        _audit_log "SECURITY" "AZURE_INVALID_API_VERSION" "$AZURE_OPENAI_API_VERSION"
+        return 1
+    fi
 
     local url
     url=$(_azure_openai_url) || {
         _audit_log "ERROR" "AZURE_NOT_CONFIGURED" "AZURE_OPENAI_ENDPOINT veya AZURE_OPENAI_DEPLOYMENT tanımlı değil"
         return 1
     }
+    if ! _validate_http_url "$url" 1; then
+        _audit_log "SECURITY" "AZURE_INSECURE_URL_BLOCKED" "$url"
+        return 1
+    fi
 
     local full_prompt=$(_provider_prompt "$user_prompt" "$mode")
     local json_mode="true"
@@ -430,10 +540,7 @@ _call_azure() {
 
     local timeout_sec
     timeout_sec=$(_effective_llm_timeout)
-    curl ${=SMART_EXECUTE_CURL_OPTS} -s --max-time "$timeout_sec" -X POST "$url" \
-        -H "Content-Type: application/json" \
-        -H "api-key: ${key}" \
-        -d "$json_payload"
+    _curl_secure_post "$url" "$timeout_sec" "$json_payload" "api-key: ${key}"
 }
 
 
@@ -457,11 +564,9 @@ _call_anthropic() {
 
     local timeout_sec
     timeout_sec=$(_effective_llm_timeout)
-    curl ${=SMART_EXECUTE_CURL_OPTS} -s --max-time "$timeout_sec" -X POST "$(_anthropic_url)" \
-        -H "Content-Type: application/json" \
-        -H "x-api-key: ${key}" \
-        -H "anthropic-version: 2023-06-01" \
-        -d "$json_payload"
+    _curl_secure_post "$(_anthropic_url)" "$timeout_sec" "$json_payload" \
+        "x-api-key: ${key}" \
+        "anthropic-version: 2023-06-01"
 }
 
 # Gemini (Google AI Studio / Google One Pro)
@@ -475,6 +580,11 @@ _call_gemini() {
         return 1
     }
 
+    if ! _validate_url_segment "${LLM_MODELS[gemini]}"; then
+        _audit_log "SECURITY" "GEMINI_INVALID_MODEL" "${LLM_MODELS[gemini]}"
+        return 1
+    fi
+
     local full_prompt=$(_provider_prompt "$user_prompt" "$mode")
     local json_payload
     json_payload=$(jq -n \
@@ -484,11 +594,8 @@ _call_gemini() {
 
     local timeout_sec
     timeout_sec=$(_effective_llm_timeout)
-    curl ${=SMART_EXECUTE_CURL_OPTS} -s --max-time "$timeout_sec" -X POST \
-        "${LLM_PROVIDERS[gemini]}/${LLM_MODELS[gemini]}:generateContent" \
-        -H "Content-Type: application/json" \
-        -H "x-goog-api-key: ${key}" \
-        -d "$json_payload"
+    _curl_secure_post "${LLM_PROVIDERS[gemini]}/${LLM_MODELS[gemini]}:generateContent" "$timeout_sec" "$json_payload" \
+        "x-goog-api-key: ${key}"
 }
 
 # --- Oturum bütçesi, biçim-hatası eşiği ve JSONL iz kaydı ---------------------
@@ -506,7 +613,10 @@ _now_ms() {
 # kabuk PID'sini korur).
 _session_state_file() {
     local dir="${SMART_EXECUTE_CONFIG_DIR:-$HOME/.config/smart_execute}"
-    echo "${dir}/.session_state_${SMART_EXECUTE_SESSION_ID:-${PPID:-$$}}"
+    local sid="${SMART_EXECUTE_SESSION_ID:-${PPID:-$$}}"
+    local _sid_re='^[A-Za-z0-9._-]+$'
+    [[ "$sid" =~ $_sid_re ]] || sid="${PPID:-$$}"
+    print -r -- "${dir}/.session_state_${sid}"
 }
 
 _session_state_read() {
@@ -526,12 +636,18 @@ _session_state_write() {
     local cost="${2:-0.000000}"
     local wall="${3:-0}"
     local fmt_err="${4:-0}"
+    [[ "$calls" == <-> ]] || calls=0
+    [[ "$wall" == <-> ]] || wall=0
+    [[ "$fmt_err" == <-> ]] || fmt_err=0
     local f
     f=$(_session_state_file)
     local dir="${f:h}"
-    [[ -d "$dir" ]] || mkdir -p "$dir" 2>/dev/null
-    ( umask 077; print -r -- "$calls $cost $wall $fmt_err" > "$f" )
-    chmod 600 "$f" 2>/dev/null || true
+    [[ -d "$dir" ]] || mkdir -p -m 700 "$dir" 2>/dev/null
+    local tmp_f
+    tmp_f=$(umask 077; mktemp "$dir/.sstate.XXXXXX") || return 0
+    print -r -- "$calls $cost $wall $fmt_err" > "$tmp_f"
+    chmod 600 "$tmp_f" 2>/dev/null || true
+    mv -f "$tmp_f" "$f"
 }
 
 _session_budget_reset() {
@@ -687,22 +803,22 @@ _mask_secrets() {
         key_var="${pair%%:*}"
         key_file="${pair#*:}"
         key_val="${(P)key_var:-}"
-        key_val="${key_val%$'\r'}"
         key_val="${key_val%$'\n'}"
-        [[ -n "$key_val" ]] && secret_vals+=("$key_val")
+        key_val="${key_val%$'\r'}"
+        (( ${#key_val} >= 8 )) && secret_vals+=("$key_val")
 
         if [[ -n "${SMART_EXECUTE_CONFIG_DIR:-}" && -f "$SMART_EXECUTE_CONFIG_DIR/$key_file" ]]; then
             key_val=$(<"$SMART_EXECUTE_CONFIG_DIR/$key_file")
-            key_val="${key_val%$'\r'}"
             key_val="${key_val%$'\n'}"
-            [[ -n "$key_val" ]] && secret_vals+=("$key_val")
+            key_val="${key_val%$'\r'}"
+            (( ${#key_val} >= 8 )) && secret_vals+=("$key_val")
         fi
     done
 
     if [[ -n "${SMART_EXECUTE_CONFIG_DIR:-}" && -f "$SMART_EXECUTE_CONFIG_DIR/api_key" ]]; then
         key_val=$(<"$SMART_EXECUTE_CONFIG_DIR/api_key")
-        key_val="${key_val%$'\r'}"
         key_val="${key_val%$'\n'}"
+        key_val="${key_val%$'\r'}"
         (( ${#key_val} >= 8 )) && secret_vals+=("$key_val")
     fi
 
@@ -712,11 +828,16 @@ _mask_secrets() {
 
     print -r -- "$text" | perl -pe '
         s/Bearer\s+[A-Za-z0-9._~+\/=-]+/Bearer [MASKED_TOKEN]/gi;
+        s/Basic\s+[A-Za-z0-9+\/=]{8,}/Basic [MASKED_TOKEN]/gi;
+        s/:\/\/[^:\/\s@]+:[^\/\s@]+@/:\/\/[MASKED]:[MASKED]@/g;
         s/((?:api-key|x-api-key|x-goog-api-key)):\s*[A-Za-z0-9._~+\/=-]+/$1: [MASKED_KEY]/gi;
+        s/("?(?:api_key|apikey|access_token|secret)"?\s*[:=]\s*"?)[A-Za-z0-9._~+\/=-]{8,}/$1[MASKED_KEY]/gi;
+        s/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/[MASKED_PRIVATE_KEY]/g;
         s/sk-ant-[A-Za-z0-9_-]{12,}/[MASKED_KEY]/g;
         s/sk-[A-Za-z0-9_-]{12,}/[MASKED_KEY]/g;
         s/AIza[A-Za-z0-9_-]{20,}/[MASKED_KEY]/g;
-        s/ghp_[A-Za-z0-9]{20,}/[MASKED_TOKEN]/g;
+        s/(?:ghp|gho|ghs|github_pat)_[A-Za-z0-9_]{16,}/[MASKED_TOKEN]/g;
+        s/(?:AKIA|ASIA)[A-Z0-9]{16}/[MASKED_KEY]/g;
         s/xox[baprs]-[A-Za-z0-9-]+/[MASKED_TOKEN]/g;
     ' 2>/dev/null
 }

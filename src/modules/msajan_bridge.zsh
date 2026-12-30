@@ -8,9 +8,20 @@ MSAJAN_DEFAULT_FLAGS="${MSAJAN_DEFAULT_FLAGS:---izle}"
 
 # Çalıştırılabilir msajan ikilisini bulur.
 # MSAJAN_BIN açıkça tanımlıysa yalnız onu doğrular (geçersizse sessizce başka bir şeye düşmez).
+_msajan_is_safe_bin() {
+    local p="$1"
+    [[ -x "$p" && -f "$p" && -O "$p" ]] || return 1
+    local perms
+    perms=$(stat -f '%Lp' "$p" 2>/dev/null || stat -c '%a' "$p" 2>/dev/null || echo "")
+    [[ "$perms" == <-> ]] || return 0
+    # Grup/dünya yazılabilir ikilileri reddet (g+w / o+w)
+    (( (8#$perms & 8#022) == 0 )) || return 1
+    return 0
+}
+
 _msajan_resolve_bin() {
     if [[ -n "${MSAJAN_BIN:-}" ]]; then
-        if [[ -x "$MSAJAN_BIN" ]]; then
+        if _msajan_is_safe_bin "$MSAJAN_BIN"; then
             print -r -- "$MSAJAN_BIN"
             return 0
         fi
@@ -19,13 +30,13 @@ _msajan_resolve_bin() {
 
     local found
     found=$(command -v msajan 2>/dev/null)
-    if [[ -n "$found" && -x "$found" ]]; then
+    if [[ -n "$found" ]] && _msajan_is_safe_bin "$found"; then
         print -r -- "$found"
         return 0
     fi
 
     local default_bin="$HOME/Git/mini-swe-ajan/bin/msajan"
-    if [[ -x "$default_bin" ]]; then
+    if _msajan_is_safe_bin "$default_bin"; then
         print -r -- "$default_bin"
         return 0
     fi
@@ -42,7 +53,19 @@ _msajan_print_missing_hint() {
     print -r -- "❌ msajan bulunamadı. PATH'e ekleyin veya MSAJAN_BIN=\"/yol/bin/msajan\" ayarlayın." >&2
 }
 
-# ZLE BUFFER için güvenli (tek satırlık, ${(q)} kaçışlı) `msajan run ...` komutu üretir.
+_msajan_default_flags() {
+    local raw="${MSAJAN_DEFAULT_FLAGS:-}"
+    [[ -z "$raw" ]] && return 0
+    local tok
+    for tok in ${=raw}; do
+        case "$tok" in
+            --izle|--smoke) print -r -- "$tok" ;;
+            *) ;; # bilinmeyen bayraklar sessizce elenir
+        esac
+    done
+}
+
+# ZLE BUFFER için güvenli (tek satırlık, ${(q)} kaçışlı) `msajan run ... -- <task>` komutu üretir.
 _msajan_build_run_cmd() {
     local task="$1"
     shift || true
@@ -51,13 +74,14 @@ _msajan_build_run_cmd() {
     bin=$(_msajan_resolve_bin) || return 1
 
     local -a cmd=("$bin" "run")
-    if [[ -n "${MSAJAN_DEFAULT_FLAGS:-}" ]]; then
-        cmd+=(${=MSAJAN_DEFAULT_FLAGS})
-    fi
+    local df
+    while IFS= read -r df; do
+        [[ -n "$df" ]] && cmd+=("$df")
+    done < <(_msajan_default_flags)
     if [[ $# -gt 0 ]]; then
         cmd+=("$@")
     fi
-    cmd+=("$task")
+    cmd+=("--" "$task")
 
     local -a quoted=()
     local arg
@@ -183,15 +207,16 @@ _msajan_exec_agent() {
     fi
 
     local -a default_flags=()
-    if [[ "$no_izle" != "true" && -n "${MSAJAN_DEFAULT_FLAGS:-}" ]]; then
+    if [[ "$no_izle" != "true" ]]; then
         local df
-        for df in ${=MSAJAN_DEFAULT_FLAGS}; do
+        while IFS= read -r df; do
+            [[ -z "$df" ]] && continue
             if [[ "$df" == "--izle" && "$has_izle_flag" == "true" ]]; then
                 continue
             fi
             default_flags+=("$df")
-        done
+        done < <(_msajan_default_flags)
     fi
 
-    "$bin" run "${default_flags[@]}" "${pass_flags[@]}" "$task"
+    "$bin" run "${default_flags[@]}" "${pass_flags[@]}" -- "$task"
 }

@@ -10,7 +10,7 @@ CACHE_MAX_ENTRIES=${CACHE_MAX_ENTRIES:-500}
 # Cache dizinini oluştur
 _init_cache() {
     [[ "$ENABLE_CACHE" != "true" ]] && return 0
-    mkdir -p "$CACHE_DIR"
+    mkdir -p -m 700 "$CACHE_DIR"
     # Yanıtlar komut metni ve dizin yolu içerir: dizin 700, dosyalar 600.
     chmod 700 "$CACHE_DIR" 2>/dev/null
 }
@@ -69,10 +69,13 @@ _get_cached_response() {
         fi
 
         local cache_time=$(stat -c %Y "$cache_file" 2>/dev/null || stat -f %m "$cache_file" 2>/dev/null)
+        [[ "$cache_time" == <-> ]] || { rm -f "$cache_file"; return 1; }
         local current_time=$(date +%s)
         local cache_age=$((current_time - cache_time))
+        local ttl="${CACHE_TTL:-3600}"
+        [[ "$ttl" == <-> ]] || ttl=3600
         
-        if [[ $cache_age -lt $CACHE_TTL ]]; then
+        if (( cache_age < ttl )); then
             _audit_log "CACHE" "HIT" "Query hash: $query_hash, Age: ${cache_age}s"
             cat "$cache_file"
             return 0
@@ -99,12 +102,13 @@ _cache_response() {
     local query_hash="${3:-$(_calculate_hash "$query")}"
     [[ -z "$query_hash" ]] && return 0
 
-    [[ -d "$CACHE_DIR" ]] || { mkdir -p "$CACHE_DIR"; chmod 700 "$CACHE_DIR" 2>/dev/null; }
+    [[ -d "$CACHE_DIR" ]] || { mkdir -p -m 700 "$CACHE_DIR"; chmod 700 "$CACHE_DIR" 2>/dev/null; }
     local cache_file="$CACHE_DIR/$query_hash"
-    local tmp_file="${cache_file}.tmp.$$"
+    local tmp_file
+    tmp_file=$(umask 077; mktemp "$CACHE_DIR/.tmp.XXXXXX") || return 0
     
     # Atomik yazım (izinler: yalnız sahibi okuyabilir)
-    ( umask 077; print -r -- "$response" > "$tmp_file" )
+    print -r -- "$response" > "$tmp_file"
     chmod 600 "$tmp_file" 2>/dev/null
     mv -f "$tmp_file" "$cache_file"
     _audit_log "CACHE" "STORE" "Query hash: $query_hash"
@@ -157,9 +161,12 @@ _cleanup_cache() {
         [[ -f "$cache_file" ]] || continue
         
         local cache_time=$(stat -c %Y "$cache_file" 2>/dev/null || stat -f %m "$cache_file" 2>/dev/null)
+        [[ "$cache_time" == <-> ]] || continue
         local cache_age=$((current_time - cache_time))
+        local ttl="${CACHE_TTL:-3600}"
+        [[ "$ttl" == <-> ]] || ttl=3600
 
-        if [[ "$cache_file" == *.tmp.* ]]; then
+        if [[ "$cache_file" == *.tmp.* || "${cache_file:t}" == .tmp.* ]]; then
             if (( cache_age > 300 )); then
                 rm -f "$cache_file"
                 ((cleaned_count++))
@@ -167,7 +174,7 @@ _cleanup_cache() {
             continue
         fi
         
-        if [[ $cache_age -gt $CACHE_TTL || ! -s "$cache_file" ]]; then
+        if (( cache_age > ttl )) || [[ ! -s "$cache_file" ]]; then
             rm -f "$cache_file"
             ((cleaned_count++))
         fi
@@ -207,9 +214,9 @@ _clear_cache() {
     [[ "$ENABLE_CACHE" != "true" ]] && return 0
     
     if [[ -d "$CACHE_DIR" ]]; then
-        rm -rf "$CACHE_DIR"/*
+        find "$CACHE_DIR" -maxdepth 1 -type f -delete 2>/dev/null || true
         _audit_log "CACHE" "CLEAR_ALL" "All cache entries removed"
-        echo "Cache temizlendi"
+        print -r -- "Cache temizlendi"
     fi
 }
 

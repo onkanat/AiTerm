@@ -5,7 +5,7 @@
 
 # Load config and modules
 # Sourcing smart_execute_v2.zsh sets up our environment, config loading, and provider logic.
-AITERM_DIR="$(dirname "${(%):-%x}")"
+AITERM_DIR="${${(%):-%x}:A:h}"
 if [[ -f "$AITERM_DIR/smart_execute_v2.zsh" ]]; then
     source "$AITERM_DIR/smart_execute_v2.zsh" >/dev/null
 elif [[ -f "$HOME/.smart_execute/smart_execute_v2.zsh" ]]; then
@@ -160,17 +160,16 @@ Görev: Çıktıyı 1-2 cümle ile özetle. Eğer hata varsa, hatanın ne olduğ
 
 _aiterm_should_bypass() {
     local cmd="$1"
-    # Remove leading/trailing spaces
-    cmd=$(echo "$cmd" | sed 's/^ *//;s/ *$//')
+    cmd=$(print -r -- "$cmd" | sed 's/^ *//;s/ *$//')
     
-    # If the command is a compound command, pipeline, substitution or backtick, do not bypass
-    if [[ "$cmd" =~ '[;&|]' || "$cmd" == *'$('* || "$cmd" == *'`'* ]]; then
+    # Bileşik komut, boru, yönlendirme, satır sonu veya ikame varsa bypass etme
+    if [[ "$cmd" == *$'\n'* || "$cmd" =~ '[;&|<>]' || "$cmd" == *'$('* || "$cmd" == *'`'* ]]; then
         return 1
     fi
     
     local bypass_list=("git status" "git diff" "pwd" "cd" "ls" "echo" "cat" "clear" "history" "jq" "which" "whereis" "printenv" "env" "exit")
     for bp in "${bypass_list[@]}"; do
-        if [[ "$cmd" == "$bp"* || "$cmd" == "$bp" ]]; then
+        if [[ "$cmd" == "$bp" || "$cmd" == "$bp "* ]]; then
             return 0
         fi
     done
@@ -193,8 +192,12 @@ _aiterm_run_command_logic() {
         return $?
     fi
     
-    local stdout_file=$(mktemp)
-    local stderr_file=$(mktemp)
+    local tmp_dir
+    tmp_dir=$(umask 077; mktemp -d "${TMPDIR:-/tmp}/aiterm_run.XXXXXX") || return 1
+    chmod 700 "$tmp_dir" 2>/dev/null || true
+    local stdout_file="$tmp_dir/stdout"
+    local stderr_file="$tmp_dir/stderr"
+    trap "rm -rf ${(q)tmp_dir}" EXIT INT TERM
     
     zmodload zsh/datetime 2>/dev/null
     local start_time=$EPOCHREALTIME
@@ -210,9 +213,9 @@ _aiterm_run_command_logic() {
         elapsed_ms=${diff%.*}
     fi
     
-    # Clean the outputs
-    local clean_stdout="${stdout_file}.clean"
-    local clean_stderr="${stderr_file}.clean"
+    # Clean the outputs (özel tmp_dir içinde symlink yarışı yok)
+    local clean_stdout="$tmp_dir/stdout.clean"
+    local clean_stderr="$tmp_dir/stderr.clean"
     
     _aiterm_clean_file "$stdout_file" "$clean_stdout" "$strip_ansi"
     _aiterm_clean_file "$stderr_file" "$clean_stderr" "$strip_ansi"
@@ -240,7 +243,7 @@ _aiterm_run_command_logic() {
         local -i err_end=$(( total_stdout_lines - half_lines ))
         if (( omitted_lines > 0 && err_end >= err_start )); then
             error_highlights=$(sed -n "${err_start},${err_end}p" "$clean_stdout" | \
-                grep -iE "${AITERM_ERROR_KEYWORDS:-error|exception|failed|fatal|warning|critical|unhandled|error:}" | \
+                grep -iE -e "${AITERM_ERROR_KEYWORDS:-error|exception|failed|fatal|warning|critical|unhandled|error:}" | \
                 head -n 15)
         fi
         
@@ -313,8 +316,9 @@ _aiterm_run_command_logic() {
         fi
     fi
     
-    # Cleanup temp files
-    rm -f "$stdout_file" "$stderr_file" "${stdout_file}.clean" "${stderr_file}.clean"
+    # Cleanup temp dir
+    rm -rf "$tmp_dir"
+    trap - EXIT INT TERM
     
     return $exit_code
 }
@@ -341,25 +345,35 @@ case "$subcommand" in
     "run"|"exec")
         local max_lines="${AITERM_MAX_LINES:-200}"
         local max_bytes="${AITERM_MAX_BYTES:-10000}"
+        [[ "$max_lines" == <-> ]] || max_lines=200
+        [[ "$max_bytes" == <-> ]] || max_bytes=10000
         local format="markdown"
         local summary_flag="false"
         local strip_ansi="${AITERM_STRIP_ANSI:-true}"
         
         while [[ $# -gt 0 ]]; do
             case "$1" in
-                -l|--max-lines) max_lines="$2"; shift 2 ;;
-                -b|--max-bytes) max_bytes="$2"; shift 2 ;;
-                -f|--format) format="$2"; shift 2 ;;
+                -l|--max-lines)
+                    [[ $# -ge 2 && "$2" == <-> ]] || { echo "Error: --max-lines pozitif tamsayı gerektirir." >&2; exit 1; }
+                    max_lines="$2"; shift 2 ;;
+                -b|--max-bytes)
+                    [[ $# -ge 2 && "$2" == <-> ]] || { echo "Error: --max-bytes pozitif tamsayı gerektirir." >&2; exit 1; }
+                    max_bytes="$2"; shift 2 ;;
+                -f|--format)
+                    [[ $# -ge 2 ]] || { echo "Error: --format bir değer gerektirir." >&2; exit 1; }
+                    format="$2"; shift 2 ;;
                 -s|--summary) summary_flag="true"; shift 1 ;;
                 -n|--no-strip) strip_ansi="false"; shift 1 ;;
                 *) break ;;
             esac
         done
 
-        # "aiterm run -- <komut> <arg...>" biçiminde eval tamamen devre dışı kalır.
+        # "aiterm run -- <komut> <arg...>" veya birden çok argümanlı çağrıda eval devre dışı kalır.
         local -a exec_argv=()
         if [[ "$1" == "--" ]]; then
             shift
+            exec_argv=("$@")
+        elif [[ $# -gt 1 ]]; then
             exec_argv=("$@")
         fi
 
@@ -380,8 +394,24 @@ case "$subcommand" in
     "ask"|"suggest")
         local prompt="$*"
         [[ -z "$prompt" ]] && { echo "Error: No prompt specified." >&2; exit 1; }
-        _call_llm "$prompt" "command"
-        exit $?
+        if [[ "$(whence -w _is_blacklisted 2>/dev/null)" == *function* ]] && _is_blacklisted "$prompt"; then
+            echo "🚫 GÜVENLİK UYARISI: İstek kara listeye takıldı." >&2
+            exit 2
+        fi
+        local ans
+        ans=$(_call_llm "$prompt" "command")
+        local rc=$?
+        [[ $rc -ne 0 ]] && exit $rc
+        if [[ "$ans" == "DANGER" ]]; then
+            echo "🚫 Tehlikeli komut isteği LLM tarafından reddedildi." >&2
+            exit 2
+        fi
+        if [[ "$(whence -w _is_blacklisted 2>/dev/null)" == *function* ]] && _is_blacklisted "$ans"; then
+            echo "🚫 GÜVENLİK UYARISI: LLM çıktısı kara listeye takıldı." >&2
+            exit 2
+        fi
+        print -r -- "$ans"
+        exit 0
         ;;
     "explain")
         local cmd="$*"

@@ -24,7 +24,8 @@ GREEN='\033[0;32m'; YELLOW='\033[1;33m'; RED='\033[0;31m'; NC='\033[0m'
 }
 
 BACKUP="${INSTALL_DIR}.bak.$(date +%Y%m%d%H%M%S)"
-cp -R "$INSTALL_DIR" "$BACKUP"
+( umask 077; cp -R "$INSTALL_DIR" "$BACKUP" )
+chmod 700 "$BACKUP" 2>/dev/null || true
 echo -e "${YELLOW}⚠️  Yedek: $BACKUP${NC}"
 
 cp "$PROJECT_ROOT/src/core/smart_execute_v2.zsh" "$INSTALL_DIR/"

@@ -100,7 +100,15 @@ echo ""
 echo "Dosyalar kopyalanıyor..."
 
 INSTALL_DIR="$HOME/.smart_execute"
-mkdir -p "$INSTALL_DIR"
+mkdir -p -m 700 "$INSTALL_DIR"
+
+# Mevcut kurulumu dosya kopyalamadan ÖNCE yedekle (700 izinli)
+if [[ -d "$INSTALL_DIR" && -f "$INSTALL_DIR/smart_execute_v2.zsh" ]]; then
+    BACKUP_DIR="${INSTALL_DIR}.bak.$(date +%Y%m%d%H%M%S)"
+    ( umask 077; cp -R "$INSTALL_DIR" "$BACKUP_DIR" ) 2>/dev/null && \
+        chmod 700 "$BACKUP_DIR" 2>/dev/null && \
+        echo -e "${YELLOW}⚠️  Mevcut kurulum yedeklendi: $BACKUP_DIR${NC}"
+fi
 
 # Ana dosyaları kopyala
 if [[ -f "$PROJECT_ROOT/src/core/smart_execute_v2.zsh" ]]; then
@@ -152,12 +160,8 @@ echo "Shell konfigürasyonu güncelleniyor..."
 SOURCE_LINE="source \"$INSTALL_DIR/smart_execute_v2.zsh\""
 PATH_LINE="export PATH=\"\$PATH:$INSTALL_DIR/bin\""
 
-# Mevcut kurulumu yedekle (üzerine sessizce yazmak yerine)
-if [[ -d "$INSTALL_DIR" && -f "$INSTALL_DIR/smart_execute_v2.zsh" ]]; then
-    BACKUP_DIR="${INSTALL_DIR}.bak.$(date +%Y%m%d%H%M%S)"
-    cp -R "$INSTALL_DIR" "$BACKUP_DIR" 2>/dev/null && \
-        echo -e "${YELLOW}⚠️  Mevcut kurulum yedeklendi: $BACKUP_DIR${NC}"
-fi
+# Dosya izinlerini sıkılaştır
+chmod 700 "$INSTALL_DIR" "$INSTALL_DIR/config" 2>/dev/null || true
 
 # rc dosyasında tam olarak bu kaynak satırı var mı? (eski sürüm "smart_execute"
 # geçen HERHANGİ bir satırı yeterli sayıp wiring'i atlıyordu)

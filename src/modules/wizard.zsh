@@ -227,64 +227,132 @@ _setup_gemini_api() {
     fi
 }
 
+_wiz_escape_val() {
+    local v="$1"
+    if [[ "$v" == *$'\n'* || "$v" == *$'\r'* ]]; then
+        print -r -- "❌ Hata: Yapılandırma değeri satır sonu içeremez." >&2
+        return 1
+    fi
+    v="${v//\\/\\\\}"
+    v="${v//\"/\\\"}"
+    v="${v//\$/\\\$}"
+    v="${v//\`/\\\`}"
+    print -r -- "$v"
+}
+
+_wiz_uint() {
+    local v="$1" def="$2"
+    [[ "$v" == <-> ]] && print -r -- "$v" || print -r -- "$def"
+}
+
+_wiz_ufloat() {
+    local v="$1" def="$2" _re='^[0-9]+(\.[0-9]+)?$'
+    [[ "$v" =~ $_re ]] && print -r -- "$v" || print -r -- "$def"
+}
+
+_wiz_bool() {
+    local v="$1" def="$2"
+    case "$v" in
+        true|false|0|1) print -r -- "$v" ;;
+        *) print -r -- "$def" ;;
+    esac
+}
+
 _save_configuration() {
     local dir="${SMART_EXECUTE_CONFIG_DIR:-$HOME/.config/smart_execute}"
-    mkdir -p "$dir"
+    mkdir -p -m 700 "$dir"
     chmod 700 "$dir" 2>/dev/null
     local conf="$dir/.smart_execute_security.conf"
 
-    ( umask 077; cat > "$conf" << EOF
-# Smart Execute Security Configuration
-# Bu dosya kurulum sihirbazı tarafından oluşturulmuştur.
-# API anahtarları BURADA tutulmaz: <saglayici>_api_key dosyaları (600) veya
-# ortam değişkenleri kullanılır.
+    local v_prov v_url v_model v_omode v_othink v_oschema v_tfile v_rem v_oai v_ant v_gem
+    v_prov=$(_wiz_escape_val "${LLM_PROVIDER:-ollama}") || return 1
+    v_url=$(_wiz_escape_val "${LLM_URL:-http://localhost:11434/api/generate}") || return 1
+    v_model=$(_wiz_escape_val "${LLM_MODEL:-gemma3:1b-it-qat}") || return 1
+    v_omode=$(_wiz_escape_val "${OLLAMA_API_MODE:-chat}") || return 1
+    v_othink=$(_wiz_escape_val "${OLLAMA_THINK:-false}") || return 1
+    v_oschema=$(_wiz_bool "${OLLAMA_JSON_SCHEMA:-true}" "true")
+    v_tfile=$(_wiz_escape_val "${SMART_EXECUTE_TRACE_FILE:-}") || return 1
+    v_rem=$(_wiz_escape_val "${OLLAMA_REMOTE_URL:-}") || return 1
+    v_oai=$(_wiz_escape_val "${OPENAI_MODEL:-gpt-4o-mini}") || return 1
+    v_ant=$(_wiz_escape_val "${ANTHROPIC_MODEL:-claude-3-5-haiku-latest}") || return 1
+    v_gem=$(_wiz_escape_val "${GEMINI_MODEL:-gemini-3.1-pro-preview}") || return 1
 
-# LLM Provider Settings
-LLM_PROVIDER="${LLM_PROVIDER:-ollama}"
-FALLBACK_PROVIDER="ollama"
-LLM_URL="${LLM_URL:-http://localhost:11434/api/generate}"
-LLM_MODEL="${LLM_MODEL:-gemma3:1b-it-qat}"
-LLM_TIMEOUT=${LLM_TIMEOUT:-60}
-OLLAMA_API_MODE="${OLLAMA_API_MODE:-chat}"
-OLLAMA_THINK="${OLLAMA_THINK:-false}"
-OLLAMA_JSON_SCHEMA="${OLLAMA_JSON_SCHEMA:-true}"
-MAX_CALLS_PER_SESSION=${MAX_CALLS_PER_SESSION:-30}
-MAX_WALL_TIME_PER_SESSION=${MAX_WALL_TIME_PER_SESSION:-90}
-MAX_COST_PER_SESSION=${MAX_COST_PER_SESSION:-0}
-MAX_FORMAT_RETRIES=${MAX_FORMAT_RETRIES:-2}
-MAX_FORMAT_ERRORS=${MAX_FORMAT_ERRORS:-3}
-SMART_EXECUTE_TRACE=${SMART_EXECUTE_TRACE:-0}
-SMART_EXECUTE_TRACE_FILE="${SMART_EXECUTE_TRACE_FILE:-}"
-OLLAMA_REMOTE_URL="${OLLAMA_REMOTE_URL:-}"
-OPENAI_MODEL="${OPENAI_MODEL:-gpt-4o-mini}"
-ANTHROPIC_MODEL="${ANTHROPIC_MODEL:-claude-3-5-haiku-latest}"
-GEMINI_MODEL="${GEMINI_MODEL:-gemini-3.1-pro-preview}"
+    local n_timeout n_calls n_wall n_cost n_fret n_ferr n_trace n_seclvl n_maxlen n_maxrisk n_rate n_stimeout n_ttl n_maxent
+    n_timeout=$(_wiz_uint "${LLM_TIMEOUT:-60}" "60")
+    n_calls=$(_wiz_uint "${MAX_CALLS_PER_SESSION:-30}" "30")
+    n_wall=$(_wiz_uint "${MAX_WALL_TIME_PER_SESSION:-90}" "90")
+    n_cost=$(_wiz_ufloat "${MAX_COST_PER_SESSION:-0}" "0")
+    n_fret=$(_wiz_uint "${MAX_FORMAT_RETRIES:-2}" "2")
+    n_ferr=$(_wiz_uint "${MAX_FORMAT_ERRORS:-3}" "3")
+    n_trace=$(_wiz_bool "${SMART_EXECUTE_TRACE:-0}" "0")
+    n_seclvl=$(_wiz_uint "${SECURITY_LEVEL:-2}" "2")
+    n_maxlen=$(_wiz_uint "${MAX_COMMAND_LENGTH:-1000}" "1000")
+    n_maxrisk=$(_wiz_uint "${MAX_RISK_SCORE:-3}" "3")
+    n_rate=$(_wiz_uint "${RATE_LIMIT_PER_MINUTE:-20}" "20")
+    n_stimeout=$(_wiz_uint "${SESSION_TIMEOUT:-1800}" "1800")
+    n_ttl=$(_wiz_uint "${CACHE_TTL:-3600}" "3600")
+    n_maxent=$(_wiz_uint "${CACHE_MAX_ENTRIES:-500}" "500")
 
-# Security Settings
-SECURITY_LEVEL=${SECURITY_LEVEL:-2}
-MAX_COMMAND_LENGTH=${MAX_COMMAND_LENGTH:-1000}
-MAX_RISK_SCORE=${MAX_RISK_SCORE:-3}
-RATE_LIMIT_PER_MINUTE=${RATE_LIMIT_PER_MINUTE:-20}
-SESSION_TIMEOUT=${SESSION_TIMEOUT:-1800}
+    local b_cache b_audit b_anom b_hist
+    b_cache=$(_wiz_bool "${ENABLE_CACHE:-true}" "true")
+    b_audit=$(_wiz_bool "${ENABLE_AUDIT_LOG:-true}" "true")
+    b_anom=$(_wiz_bool "${ENABLE_ANOMALY_DETECTION:-true}" "true")
+    b_hist=$(_wiz_bool "${SMART_EXECUTE_HISTORY_CONTEXT:-true}" "true")
 
-# Feature Flags
-ENABLE_CACHE=${ENABLE_CACHE:-true}
-ENABLE_AUDIT_LOG=${ENABLE_AUDIT_LOG:-true}
-ENABLE_ANOMALY_DETECTION=${ENABLE_ANOMALY_DETECTION:-true}
-ENABLE_SANDBOX=false
-SMART_EXECUTE_HISTORY_CONTEXT=${SMART_EXECUTE_HISTORY_CONTEXT:-true}
+    local tmp_conf
+    tmp_conf=$(umask 077; mktemp "$dir/.conf.XXXXXX") || return 1
+    {
+        print -r -- '# Smart Execute Security Configuration'
+        print -r -- '# Bu dosya kurulum sihirbazı tarafından oluşturulmuştur.'
+        print -r -- '# API anahtarları BURADA tutulmaz: <saglayici>_api_key dosyaları (600) veya'
+        print -r -- '# ortam değişkenleri kullanılır.'
+        print -r -- ''
+        print -r -- '# LLM Provider Settings'
+        print -r -- "LLM_PROVIDER=\"${v_prov}\""
+        print -r -- 'FALLBACK_PROVIDER="ollama"'
+        print -r -- "LLM_URL=\"${v_url}\""
+        print -r -- "LLM_MODEL=\"${v_model}\""
+        print -r -- "LLM_TIMEOUT=${n_timeout}"
+        print -r -- "OLLAMA_API_MODE=\"${v_omode}\""
+        print -r -- "OLLAMA_THINK=\"${v_othink}\""
+        print -r -- "OLLAMA_JSON_SCHEMA=\"${v_oschema}\""
+        print -r -- "MAX_CALLS_PER_SESSION=${n_calls}"
+        print -r -- "MAX_WALL_TIME_PER_SESSION=${n_wall}"
+        print -r -- "MAX_COST_PER_SESSION=${n_cost}"
+        print -r -- "MAX_FORMAT_RETRIES=${n_fret}"
+        print -r -- "MAX_FORMAT_ERRORS=${n_ferr}"
+        print -r -- "SMART_EXECUTE_TRACE=${n_trace}"
+        print -r -- "SMART_EXECUTE_TRACE_FILE=\"${v_tfile}\""
+        print -r -- "OLLAMA_REMOTE_URL=\"${v_rem}\""
+        print -r -- "OPENAI_MODEL=\"${v_oai}\""
+        print -r -- "ANTHROPIC_MODEL=\"${v_ant}\""
+        print -r -- "GEMINI_MODEL=\"${v_gem}\""
+        print -r -- ''
+        print -r -- '# Security Settings'
+        print -r -- "SECURITY_LEVEL=${n_seclvl}"
+        print -r -- "MAX_COMMAND_LENGTH=${n_maxlen}"
+        print -r -- "MAX_RISK_SCORE=${n_maxrisk}"
+        print -r -- "RATE_LIMIT_PER_MINUTE=${n_rate}"
+        print -r -- "SESSION_TIMEOUT=${n_stimeout}"
+        print -r -- ''
+        print -r -- '# Feature Flags'
+        print -r -- "ENABLE_CACHE=${b_cache}"
+        print -r -- "ENABLE_AUDIT_LOG=${b_audit}"
+        print -r -- "ENABLE_ANOMALY_DETECTION=${b_anom}"
+        print -r -- 'ENABLE_SANDBOX=false'
+        print -r -- "SMART_EXECUTE_HISTORY_CONTEXT=${b_hist}"
+        print -r -- ''
+        print -r -- '# Cache Settings'
+        print -r -- "CACHE_TTL=${n_ttl}"
+        print -r -- "CACHE_MAX_ENTRIES=${n_maxent}"
+        print -r -- ''
+        print -r -- '# Log Retention'
+        print -r -- 'LOG_RETENTION_DAYS=30'
+    } > "$tmp_conf"
+    chmod 600 "$tmp_conf" 2>/dev/null
+    mv -f "$tmp_conf" "$conf"
 
-# Cache Settings
-CACHE_TTL=${CACHE_TTL:-3600}
-CACHE_MAX_ENTRIES=${CACHE_MAX_ENTRIES:-500}
-
-# Log Retention
-LOG_RETENTION_DAYS=30
-EOF
-    )
-    chmod 600 "$conf" 2>/dev/null
-
-    echo "✓ Yapılandırma dosyası kaydedildi: $conf"
+    print -r -- "✓ Yapılandırma dosyası kaydedildi: $conf"
 }
 
 # Test kurulumu

@@ -30,12 +30,16 @@ service.*stop
 sudo\s+su
 su\s+-
 pkexec
+rm\s+.*-[a-zA-Z]*r.*-[a-zA-Z]*f
 chmod.*4755
-chmod.*+s
+chmod.*\+s
 chown.*root
 
 # Disk ve Dosya Sistemi Manipülasyonu
-dd\s+.*of=/dev/(sd|nvme).*
+dd\s+.*of=/dev/(sd|nvme|r?disk).*
+diskutil\s+erase
+(curl|wget).*\|.*\b(sh|bash|zsh)\b
+(bash|sh|zsh)\s+<\(\s*(curl|wget)
 dd\s+if=/dev/zero
 dd\s+if=/dev/random
 mkfs.*
@@ -104,7 +108,7 @@ killall\s+-KILL
 
 # Memory ve Performance
 stress\s+--
-:(){ 
+:\(\)\s*\{
 ulimit\s+-c\s+unlimited
 ulimit\s+-f\s+unlimited
 

@@ -37,7 +37,7 @@
 # Ana yapılandırma dizini
 # Ana yapılandırma dizini
 SMART_EXECUTE_CONFIG_DIR="${SMART_EXECUTE_CONFIG_DIR:-$HOME/.config/smart_execute}"
-SMART_EXECUTE_DIR="$(dirname "${(%):-%x}")"
+SMART_EXECUTE_DIR="${${(%):-%x}:A:h}"
 
 # NOT: Bu dosya TTY olmayan kabuklarda da yüklenmelidir (aiterm CLI, testler, CI
 # girdileri). ZLE/bindkey çağrıları SADECE aşağıdaki "Guard 3" bloğunda ve
@@ -73,7 +73,13 @@ _smart_source_module() {
 }
 
 # Modülleri yükle
+typeset -g _SMART_SECURITY_LOADED=0
 _smart_source_module "security.zsh"
+if [[ "$(whence -w _confirm_execution 2>/dev/null)" == *function* && "$(whence -w _sanitize_output 2>/dev/null)" == *function* ]]; then
+    _SMART_SECURITY_LOADED=1
+else
+    print -r -- "smart_execute: KRİTİK - security.zsh yüklenemedi (fail-closed mod etkin)" >&2
+fi
 _smart_source_module "cache.zsh"
 _smart_source_module "providers.zsh"
 _smart_source_module "cross_shell.zsh"
@@ -82,14 +88,23 @@ _smart_source_module "msajan_bridge.zsh"
 
 # =================== TEMEL FONKSİYONLAR =====================
 
-# Basit loglama fonksiyonu (backwards compatibility)
+# Basit loglama fonksiyonu (600 izinli, maskeli ve tek satır)
 _smart_log() {
-    mkdir -p "$SMART_EXECUTE_CONFIG_DIR"
-    local timestamp="$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo 'timestamp-error')"
-    echo "$timestamp | $1 | $2" >> "$LOG_FILE"
+    mkdir -p -m 700 "$SMART_EXECUTE_CONFIG_DIR" 2>/dev/null
+    chmod 700 "$SMART_EXECUTE_CONFIG_DIR" 2>/dev/null || true
+    [[ -f "$LOG_FILE" ]] || ( umask 077; : > "$LOG_FILE" ) 2>/dev/null
+    chmod 600 "$LOG_FILE" 2>/dev/null || true
+    local timestamp="$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null || print -r -- 'timestamp-error')"
+    local msg="${2:-}"
+    if [[ "$(whence -w _mask_secrets 2>/dev/null)" == *function* && -n "$msg" ]]; then
+        msg=$(_mask_secrets "$msg")
+    fi
+    msg="${msg//$'\r'/\\r}"
+    msg="${msg//$'\n'/\\n}"
+    ( umask 077; print -r -- "$timestamp | $1 | $msg" >> "$LOG_FILE" )
     
     # Audit log varsa oraya da kaydet
-    [[ "$(whence -w _audit_log 2>/dev/null)" == *function* ]] && _audit_log "$1" "$1" "$2"
+    [[ "$(whence -w _audit_log 2>/dev/null)" == *function* ]] && _audit_log "$1" "$1" "$msg"
 }
 
 # UI/UX yardımcıları: NO_COLOR standardı ve non-TTY spinner koruması
@@ -501,7 +516,6 @@ git status
 git diff
 git log
 git pull
-git push
 source
 which
 whereis
@@ -536,9 +550,20 @@ EOF
 _is_blacklisted() {
     # Zsh local scope ve PCRE desteğini aktifleştir
     emulate -L zsh
-    setopt RE_MATCH_PCRE
+    local has_pcre=0
+    if zmodload zsh/pcre 2>/dev/null; then
+        setopt RE_MATCH_PCRE
+        has_pcre=1
+    fi
     
     local input="$1"
+    local max_len="${MAX_COMMAND_LENGTH:-1000}"
+    [[ "$max_len" == <-> ]] || max_len=1000
+    # Uzunluk sınırını PCRE döngüsünden önce uygula (ReDoS/CPU koruması)
+    if (( ${#input} > max_len )); then
+        _smart_log "BLACKLIST_TOO_LONG" "Length: ${#input} > $max_len"
+        return 0
+    fi
     
     # 1. Hızlı ve kritik case-based kontroller
     # NOT: "rm -rf" içeren her komutu bloklamak meşru işleri (docker run --rm ...
@@ -589,6 +614,12 @@ _call_llm() {
     local c_red="$(_se_ansi '31')"
     local c_reset="$(_se_ansi '0')"
 
+    # Güvenlik modülü fail-closed kontrolü
+    if [[ "${_SMART_SECURITY_LOADED:-0}" != "1" && "$mode" == "command" ]]; then
+        print -r -- "${c_red}🚫 Güvenlik modülü yüklü değil (fail-closed).${c_reset}" >&2
+        return 1
+    fi
+
     # Güvenlik kontrolleri
     if [[ "$(whence -w _check_session_timeout 2>/dev/null)" == *function* ]]; then
         _check_session_timeout || return 1
@@ -628,7 +659,10 @@ _call_llm() {
         local cached_response
         cached_response=$(_get_cached_response "$cache_key" "$cache_hash")
         if [[ $? -eq 0 && -n "$cached_response" ]]; then
-            echo "$cached_response"
+            if [[ "$(whence -w _sanitize_output 2>/dev/null)" == *function* ]]; then
+                cached_response=$(_sanitize_output "$cached_response" "$mode") || return 1
+            fi
+            print -r -- "$cached_response"
             return 0
         fi
     fi
@@ -684,16 +718,24 @@ _call_llm() {
         # JSON'u da yakalar). Modül yoksa jq ile sade bir yedek yol kullanılır.
         if [[ "$(whence -w _extract_json_field 2>/dev/null)" == *function* ]]; then
             response_field=$(_extract_json_field "$response" "$mode")
-        elif echo "$response" | jq -e . >/dev/null 2>&1; then
-            response_field=$(echo "$response" | jq -r '.'"$mode"' // .response // empty' 2>/dev/null)
+        elif print -r -- "$response" | jq -e . >/dev/null 2>&1; then
+            response_field=$(print -r -- "$response" | jq -r --arg m "$mode" '.[$m] // .response // empty' 2>/dev/null)
         fi
 
         if [[ -z "$response_field" || "$response_field" == "null" ]]; then
             print -r -- "" >&2
             print -r -- "${c_red}❌ Hata: LLM geçersiz veya eksik bir JSON döndürdü.${c_reset}" >&2
-            _smart_log "LLM_PARSE_ERROR" "mode=$mode | raw: $(echo "$response" | head -c 200)"
+            _smart_log "LLM_PARSE_ERROR" "mode=$mode | raw: $(print -r -- "$response" | head -c 200)"
             return 1
         fi
+    fi
+
+    # Output sanitization ÖNCE uygulanır (önbelleğe yalnız temiz yanıt girer)
+    if [[ "$(whence -w _sanitize_output 2>/dev/null)" == *function* ]]; then
+        response_field=$(_sanitize_output "$response_field" "$mode") || {
+            print -r -- "${c_red}🚫 Güvenlik: LLM çıktısı sanitizasyondan geçemedi.${c_reset}" >&2
+            return 1
+        }
     fi
 
     # Cache'e kaydet
@@ -701,12 +743,7 @@ _call_llm() {
         _cache_response "$cache_key" "$response_field" "$cache_hash"
     fi
 
-    # Output sanitization
-    if [[ "$(whence -w _sanitize_output 2>/dev/null)" == *function* ]]; then
-        response_field=$(_sanitize_output "$response_field")
-    fi
-
-    echo "$response_field"
+    print -r -- "$response_field"
     return 0
 }
 
@@ -735,9 +772,10 @@ _check_llm_connection() {
         return 1
     fi
 
-    # Modelin varlığını kontrol et (doğru endpoint: /api/show)
-    local model_info
-    model_info=$(curl ${=SMART_EXECUTE_CURL_OPTS} -s --max-time 5 -X POST "${ollama_base_url}/api/show" -d "{\"name\": \"$LLM_MODEL\"}" 2>/dev/null)
+    # Modelin varlığını kontrol et (doğru endpoint: /api/show; jq -n ile güvenli JSON)
+    local show_payload model_info
+    show_payload=$(LC_ALL=C jq -n --arg name "$LLM_MODEL" '{name: $name}' 2>/dev/null) || return 0
+    model_info=$(curl -s --proto '=http,https' --proto-redir '=https' --connect-timeout 3 --max-filesize 2097152 --max-time 5 -X POST -H "Content-Type: application/json" --data-binary "$show_payload" -- "${ollama_base_url}/api/show" 2>/dev/null)
     
     # JSON geçerli mi kontrol et
     if [[ -n "$model_info" ]] && echo "$model_info" | jq . >/dev/null 2>&1; then
@@ -814,15 +852,20 @@ smart_accept_line() {
             zle redisplay
             return
         fi
+        if [[ "$(whence -w _confirm_execution 2>/dev/null)" == *function* ]] && ! _confirm_execution "$pre_pipe"; then
+            BUFFER=""
+            zle redisplay
+            return
+        fi
         _tty_spinner_show "⏳ Komut çalıştırılıyor ve çıktısı alınıyor..."
-        # Çıktı 4KB ile sınırlanır (bağlam büyümesin diye). stderr yutulmaz:
-        # son 5 satırı bağlama kısa bir not olarak eklenir.
-        local pipe_stderr="${TMPDIR:-/tmp}/smart_execute_pipe_$$.err"
+        local pipe_tmp_dir
+        pipe_tmp_dir=$(umask 077; mktemp -d "${TMPDIR:-/tmp}/se_pipe.XXXXXX") || { BUFFER=""; zle redisplay; return; }
+        local pipe_stderr="$pipe_tmp_dir/stderr"
         piped_output=$(eval "$pre_pipe" 2>"$pipe_stderr" | head -c 4096)
         local pipe_rc=$?
         local pipe_err_tail=""
         [[ -s "$pipe_stderr" ]] && pipe_err_tail=$(tail -n 5 "$pipe_stderr")
-        rm -f "$pipe_stderr"
+        rm -rf "$pipe_tmp_dir"
         _tty_spinner_clear
         _smart_log "PIPE_EXEC" "cmd: $pre_pipe | exit: $pipe_rc"
         
@@ -862,6 +905,11 @@ smart_accept_line() {
             zle redisplay
             return
         fi
+        if [[ "$(whence -w _confirm_execution 2>/dev/null)" == *function* ]] && ! _confirm_execution "$pre_pipe"; then
+            BUFFER=""
+            zle redisplay
+            return
+        fi
 
         if [[ "$(whence -w _msajan_resolve_bin 2>/dev/null)" != *function* ]] || ! _msajan_resolve_bin >/dev/null 2>&1; then
             print -r -- ""
@@ -872,13 +920,15 @@ smart_accept_line() {
         fi
 
         _tty_spinner_show "⏳ Komut çalıştırılıyor ve çıktısı msajan'a aktarılıyor..."
-        local pipe_stderr="${TMPDIR:-/tmp}/smart_execute_pipe_$$.err"
+        local pipe_tmp_dir
+        pipe_tmp_dir=$(umask 077; mktemp -d "${TMPDIR:-/tmp}/se_pipe.XXXXXX") || { BUFFER=""; zle redisplay; return; }
+        local pipe_stderr="$pipe_tmp_dir/stderr"
         local pipe_out
         pipe_out=$(eval "$pre_pipe" 2>"$pipe_stderr" | head -c 4096)
         local pipe_rc=$?
         local pipe_err_tail=""
         [[ -s "$pipe_stderr" ]] && pipe_err_tail=$(tail -n 5 "$pipe_stderr")
-        rm -f "$pipe_stderr"
+        rm -rf "$pipe_tmp_dir"
         _tty_spinner_clear
 
         if [[ -z "$pipe_out" ]]; then
@@ -1044,6 +1094,13 @@ smart_accept_line() {
     fi
 
     # Önerilen komutun güvenlik kontrolü
+    if [[ "$(whence -w _detect_anomalies 2>/dev/null)" == *function* ]] && ! _detect_anomalies "$suggested_command"; then
+        print -r -- ""
+        print -r -- "${c_bred}🚫 GÜVENLİK UYARISI: Önerilen komutta şüpheli kalıp tespit edildi ve engellendi.${c_rst}"
+        BUFFER=""
+        zle redisplay
+        return
+    fi
     if _is_blacklisted "$suggested_command"; then
         print -r -- ""
         print -r -- "${c_bred}🚫 GÜVENLİK UYARISI: LLM potansiyel olarak tehlikeli bir komut önerdi (kara liste) ve engellendi.${c_rst}"
@@ -1053,13 +1110,18 @@ smart_accept_line() {
         return
     fi
 
-    # Risk değerlendirmesi ve onay
+    # Risk değerlendirmesi ve onay (fail-closed)
     if [[ "$(whence -w _confirm_execution 2>/dev/null)" == *function* ]]; then
         if ! _confirm_execution "$suggested_command"; then
             BUFFER=""
             zle redisplay
             return
         fi
+    else
+        print -r -- "${c_bred}🚫 Güvenlik onay fonksiyonu yüklü değil (fail-closed).${c_rst}"
+        BUFFER=""
+        zle redisplay
+        return
     fi
     
     # Kullanıcı onayı
@@ -1068,9 +1130,13 @@ smart_accept_line() {
     local c_cyan="$(_se_ansi '1;36')"
     local c_red="$(_se_ansi '31')"
     local c_reset="$(_se_ansi '0')"
+    local display_cmd="$suggested_command"
+    if [[ "$(whence -w _strip_terminal_controls 2>/dev/null)" == *function* ]]; then
+        display_cmd=$(_strip_terminal_controls "$suggested_command")
+    fi
     print -r -- ""
     print -r -- "🤔 Şunu mu demek istediniz? (${c_blue}${user_command}${c_reset})"
-    print -r -- "${c_green}$ ${suggested_command}${c_reset}"
+    print -r -- "${c_green}$ ${display_cmd}${c_reset}"
 
     # Risk rozetini göster
     if [[ "$(whence -w _assess_risk 2>/dev/null)" == *function* ]]; then
@@ -1078,13 +1144,18 @@ smart_accept_line() {
         print -r -- "   $(_risk_badge "$risk_score")"
     fi
 
-    # ── Guard 2: TTY kontrolü ──
-    # Pipe, CI veya Antigravity/Gemini agent terminali gibi TTY olmayan
-    # ortamlarda read -k1 bloklanır; bu durumda direkt çalıştırırız.
+    # ── Guard 2: TTY kontrolü (fail-closed) ──
     if [[ ! -t 0 ]]; then
-        _smart_log "EXECUTE" "Non-TTY auto-execute | Input: $user_command | Command: $suggested_command"
-        BUFFER=$suggested_command
-        zle $_SMART_EXECUTE_ORIG_ACCEPT_LINE
+        if [[ "${SMART_EXECUTE_ALLOW_NON_TTY_EXEC:-0}" == "1" ]]; then
+            _smart_log "EXECUTE" "Non-TTY opt-in execute | Input: $user_command | Command: $suggested_command"
+            BUFFER=$suggested_command
+            zle $_SMART_EXECUTE_ORIG_ACCEPT_LINE
+        else
+            _smart_log "NON_TTY_BLOCKED" "Input: $user_command | Suggestion: $suggested_command"
+            print -r -- "ℹ️  Etkileşimsiz oturumda otomatik çalıştırma kapalı (SMART_EXECUTE_ALLOW_NON_TTY_EXEC=1 ile açılır)." >&2
+            BUFFER=""
+            zle redisplay
+        fi
         return
     fi
 
@@ -1383,11 +1454,33 @@ _smart_model_command() {
                 else
                     url="${base}/v1/models"
                 fi
-                if [[ "$(whence -w _resolve_api_key 2>/dev/null)" == *function* ]]; then
-                    key=$(_resolve_api_key OPENAI_API_KEY openai_api_key 2>/dev/null || true)
+                if [[ "$(whence -w _validate_http_url 2>/dev/null)" == *function* ]] && ! _validate_http_url "$url" 0; then
+                    print -r -- "❌ Geçersiz model listesi URL'i: $url" >&2
+                    return 1
                 fi
-                [[ -n "$key" ]] && auth_hdr=(-H "Authorization: Bearer ${key}")
-                raw=$(curl ${=SMART_EXECUTE_CURL_OPTS:-} -s --max-time 3 "${auth_hdr[@]}" "$url" 2>/dev/null)
+                # OPENAI_API_KEY yalnız resmi api.openai.com veya yapılandırılmış OPENAI_BASE_URL'e (HTTPS veya loopback) gider.
+                local send_key=false
+                if [[ "$url" == https://api.openai.com/* ]]; then
+                    send_key=true
+                elif [[ -n "${OPENAI_BASE_URL:-}" && "$url" == "${OPENAI_BASE_URL%/}"* ]]; then
+                    if ! [[ "$(whence -w _validate_http_url 2>/dev/null)" == *function* ]] || _validate_http_url "$url" 1; then
+                        send_key=true
+                    fi
+                fi
+                local list_cfg=""
+                if [[ "$send_key" == "true" && "$(whence -w _resolve_api_key 2>/dev/null)" == *function* ]]; then
+                    key=$(_resolve_api_key OPENAI_API_KEY openai_api_key 2>/dev/null || true)
+                    if [[ -n "$key" && "$key" != "dummy" ]]; then
+                        list_cfg=$(umask 077; mktemp "${TMPDIR:-/tmp}/aiterm_list.XXXXXX") || return 1
+                        local safe_k="${key//\\/\\\\}"
+                        safe_k="${safe_k//\"/\\\"}"
+                        print -r -- "header = \"Authorization: Bearer ${safe_k}\"" > "$list_cfg"
+                        chmod 600 "$list_cfg" 2>/dev/null || true
+                        auth_hdr=(--config "$list_cfg")
+                    fi
+                fi
+                raw=$(curl -s --proto '=http,https' --proto-redir '=https' --connect-timeout 3 --max-filesize 2097152 --max-time 3 "${auth_hdr[@]}" -- "$url" 2>/dev/null)
+                [[ -n "$list_cfg" ]] && rm -f "$list_cfg"
                 models=$(print -r -- "$raw" | LC_ALL=C jq -r '.data[]?.id // empty' 2>/dev/null)
             else
                 local configured

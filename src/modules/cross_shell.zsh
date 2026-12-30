@@ -174,16 +174,35 @@ setup_fish_support() {
 
     cat > "$fish_config" << 'EOF'
 function smart_execute_fish
-    set original_command (commandline)
-    if test -n "$original_command"
-        set result (aiterm ask "$original_command" 2>/dev/null)
-        if test -n "$result"
-            commandline -r "$result"
+    set -l original_command (commandline)
+    if string match -qr '^@(!|\?|@)?' -- "$original_command"
+        set -l body (string replace -r '^@(!|\?|@)?\s*' '' -- "$original_command")
+        if string match -q '@!*' -- "$original_command"
+            commandline -r "aiterm agent -- "(string escape -- "$body")
+            commandline -f execute
+        else if string match -q '@?*' -- "$original_command"
+            aiterm explain "$body"
+            commandline -r ""
+        else if test -n "$body"
+            set -l result (aiterm ask "$body" 2>/dev/null)
+            if test $status -eq 0 -a -n "$result"
+                commandline -r "$result"
+            end
         end
+    else
+        commandline -f execute
     end
 end
 
+if not functions -q _smart_execute_orig_fish_bindings
+    if functions -q fish_user_key_bindings
+        functions -c fish_user_key_bindings _smart_execute_orig_fish_bindings
+    end
+end
 function fish_user_key_bindings
+    if functions -q _smart_execute_orig_fish_bindings
+        _smart_execute_orig_fish_bindings
+    end
     bind \r smart_execute_fish
 end
 EOF
@@ -220,10 +239,11 @@ setup_agent_auto_wrap() {
         ${=AITERM_AUTO_WRAP_COMMANDS:-npm cargo pip pip3 make cmake gradle mvn pytest go bundle yarn}
     )
 
-    local tool
+    local tool _tool_re='^[A-Za-z0-9._-]+$'
     for tool in "${wrap_tools[@]}"; do
         [[ "$tool" == "git" ]] && continue      # güvenlik: git asla sarmalanmaz
-        alias "$tool=aiterm run $tool"
+        [[ "$tool" =~ $_tool_re ]] || continue
+        alias "$tool=aiterm run -- $tool"
     done
 
     if [[ "$(whence -w _smart_log 2>/dev/null)" == *function* ]]; then

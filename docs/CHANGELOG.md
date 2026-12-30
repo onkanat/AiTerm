@@ -1,5 +1,22 @@
 # Changelog - Smart Execute v2.0
 
+## v2.0.13 - Üretime Hazırlık (Production-Ready) Güvenlik Sertleştirmesi (2026-12-30)
+
+### 🔒 Kritik & Yüksek Güvenlik Düzeltmeleri
+* **Yapılandırma enjeksiyonu (`src/modules/wizard.zsh`):** `_save_configuration()` ham heredoc yerine `_wiz_escape_val()`, satır sonu reddi, sayı/bool doğrulaması ve `mktemp` (`0600`) atomik `mv` kullanır (`AT-C1`, `AT-M7`).
+* **`aiterm run` ve `AITERM_AUTO_WRAP` (`src/core/aiterm`, `src/modules/cross_shell.zsh`):** Auto-wrap alias'ı `aiterm run -- $tool` ve araç adı regex doğrulamasına taşındı; çok argümanlı `aiterm run` çağrıları `eval` kullanmadan doğrudan çalışır (`AT-C2`). `--max-lines` / `--max-bytes` ve sayısal env değerleri `<->` ile doğrulanır (`AT-C3`).
+* **Fail-closed non-TTY ve güvenlik modülü (`src/modules/security.zsh`, `src/core/smart_execute_v2.zsh`):** `_confirm_execution` ve Guard 2 `! -t 0` / ajan oturumlarında varsayılan fail-closed reddeder (`SMART_EXECUTE_ALLOW_NON_TTY_EXEC=1` açık opt-in); `security.zsh` yüklenemezse ZLE/komut modu fail-closed kapanır (`AT-C4`, `AT-H7`).
+* **Sır/taşıma/URL sertleştirmesi (`src/modules/providers.zsh`, `src/core/smart_execute_v2.zsh`):** API anahtarları ve JSON gövdeleri `curl --config` + `--data-binary @file` (`0600` geçici dizin) ile `argv`'dan çıkarıldı (`AT-H1`); `_validate_http_url`, `_validate_url_segment`, `_safe_curl_opts`, `--proto '=http,https' --proto-redir '=https' --max-filesize 2097152` eklendi (`AT-H5`); Azure `OPENAI_API_KEY` fallback'i kaldırıldı ve `aiterm model list <url>` anahtarı host'a bağlandı (`AT-H2`).
+* **Terminal kaçışı, kara liste ve CLI korumaları (`security.zsh`, `config/blacklist.txt`, `src/core/aiterm`, `cross_shell.zsh`):** `_strip_terminal_controls` ve `_sanitize_output` çok satırlı komutları reddeder (`AT-H3`); `chmod.*+s` → `chmod.*\+s`, `:(){ ` düzeltmesi, macOS `/dev/r?disk` + `diskutil erase`, `curl|sh` ve `<(curl` eklendi (`AT-H7`); `aiterm ask` kara liste + `DANGER` kontrolünden geçer ve Fish köprüsü yalnız `@*` öneklerini yakalar (`AT-H6`).
+* **Köprü, önbellek ve kurulum (`msajan_bridge.zsh`, `cache.zsh`, `install.sh`, `update_install.sh`):** `msajan_bridge.zsh` görev öncesi `--`, `MSAJAN_DEFAULT_FLAGS` beyaz-listesi ve sahiplik/izin kontrolü uygular (`AT-M9`); önbellek `mktemp` + `stat` doğrulaması + `find -delete` kullanır (`AT-L4`); `install.sh` yedeği kopyalamadan önce `700` izinle alır (`AT-L3`).
+* **Log, maskeleme ve borular (`smart_execute_v2.zsh`, `providers.zsh`, `security.zsh`):** `log.txt` `0600`, maskeli ve tek satır (`AT-M1`); `_mask_secrets` CRLF sırası ve yeni token desenleriyle genişletildi (`AT-M6`); `| @@` ve `| @!` boruları `mktemp -d` ve `_confirm_execution` kullanır (`AT-H4`, `AT-M3`).
+
+### 🧪 Testler
+* `scripts/test.sh basic` test paketi 86'dan **92/92 PASS** seviyesine çıkarıldı (varsayılan ve `LC_ALL=tr_TR.UTF-8`).
+* İzole geçici dizinde `./scripts/update_install.sh --to <tmp>` `cmp=0` ve `aiterm CLI çalışıyor`.
+
+---
+
 ## v2.0.12 - Opsiyonel `msajan` Köprüsü (`@!`, `| @!`, `[M]` Devir, `aiterm agent`, `aiterm onay`) (2026-12-30)
 
 ### 🚀 Yeni Özellikler

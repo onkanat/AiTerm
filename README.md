@@ -38,7 +38,8 @@ Smart Execute, çoklu shell desteği olan gelişmiş bir akıllı komut yorumlay
 - **Oturum Bütçesi (Budget Guard):** `MAX_CALLS_PER_SESSION=30`, `MAX_WALL_TIME_PER_SESSION=90`, `MAX_COST_PER_SESSION=0` (`0` = sınırsız) ile çağrı/duvar süresi/maliyet sınırı; aşım durumunda temiz `[LimitsExceeded]` çıkışı ve `smart-execute budget` / `budget-reset` yönetimi.
 - **Biçim-Hatası Koruması:** API hata zarfları (`{"error": ...}`) veya bozuk JSON artık ham komut olarak sızmaz; `MAX_FORMAT_RETRIES=2` düzeltmeli yeniden deneme ve `MAX_FORMAT_ERRORS=3` ardışık eşikte `/komut` elle yazma önerisi.
 - **Maskeli JSONL İz Kaydı (`SMART_EXECUTE_TRACE=1`):** Varsayılan kapalı; etkinleştirildiğinde anahtar/token maskeli istek, yanıt, süre ve token bilgisi `trace.jsonl` (`600` izinli) dosyasına yazılır.
-- **API Anahtarı Güvenliği:** API anahtarları kod içinde tutulmaz. Çevre değişkeni (`$GEMINI_API_KEY` vb.) ya da `~/.config/smart_execute/<saglayici>_api_key` (600 izinli) dosyasından okunur; prompt, log ve audit kayıtlarına asla yazılmaz.
+- **API Anahtarı Güvenliği:** API anahtarları kod içinde tutulmaz. Çevre değişkeni (`$GEMINI_API_KEY` vb.) ya da `~/.config/smart_execute/<saglayici>_api_key` (600 izinli) dosyasından okunur; `curl --config` ve `--data-binary @file` ile `argv` (`ps`) dışında gönderilir, prompt, log (`600`) ve audit (`600`) kayıtlarına maskelenmiş yazılır.
+- **Fail-Closed & URL Sertleştirmesi (`v2.0.13`):** Etkileşimsiz (`non-TTY`/ajan) oturumlarda otomatik çalıştırma varsayılan kapalıdır (`SMART_EXECUTE_ALLOW_NON_TTY_EXEC=1` ile opt-in); `security.zsh` eksikse sistem fail-closed durur; tüm sağlayıcı ve `model list` çağrıları `--proto '=http,https' --proto-redir '=https' --max-filesize 2097152` ve host-kapsamlı anahtar politikası uygular.
 
 ### 🤖 Çoklu LLM Desteği
 
