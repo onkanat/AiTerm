@@ -1,5 +1,24 @@
 # Changelog - Smart Execute v2.0
 
+## v2.0.12 - Opsiyonel `msajan` Köprüsü (`@!`, `| @!`, `[M]` Devir, `aiterm agent`, `aiterm onay`) (2026-12-30)
+
+### 🚀 Yeni Özellikler
+* **Bağımsız `msajan` köprü modülü (`src/modules/msajan_bridge.zsh`):**
+  * `_msajan_resolve_bin()`, `_msajan_is_nested()`, `_msajan_build_run_cmd()` ve `_msajan_exec_agent()` eklendi. İkili çözümleme sırası: açık `MSAJAN_BIN` (geçersizse sessiz düşüş yok) → `PATH`'teki `msajan` → `~/Git/mini-swe-ajan/bin/msajan`.
+  * ZLE `BUFFER` için `${(q)}` güvenli kaçışıyla tek tırnak, `$()` ve çok satırlı görev metinleri enjeksiyona kapalı biçimde üretilir.
+  * `MSAJAN_SESSION` tanımlıysa `_smart_is_ai_agent` `0` döner ve iç içe `msajan run` çağrıları `--allow-nested` veya `MSAJAN_ALLOW_NESTED=1` verilmedikçe engellenir (çıkış `2`).
+* **ZLE ve CLI entegrasyonu (`src/core/smart_execute_v2.zsh`, `src/core/aiterm`):**
+  * `@!<görev>` ve `<komut> | @!<görev>` (kara liste kontrollü, ilk 4 KB stdout + son 5 satır stderr + çıkış kodu) önekleri eklendi; gerçek TTY devri için `BUFFER` + `zle $_SMART_EXECUTE_ORIG_ACCEPT_LINE` kullanılır.
+  * `@istek` onay menüsüne `msajan` bulunduğunda `[M] msajan` devir tuşu eklendi.
+  * `aiterm agent` (`status`/`onay`/`check`/`sessions` passthrough + `run` köprü seçenekleri `--no-izle`, `--allow-nested`) ve `aiterm onay` alt komutları eklendi; `aiterm status`, `help`, `howto` ve `config/security.conf` güncellendi.
+  * `scripts/install.sh` ve `scripts/update_install.sh` içine `msajan_bridge.zsh` eklendi.
+
+### 🧪 Testler
+* `scripts/test.sh basic` test paketi 78'den **86/86 PASS** seviyesine çıkarıldı (varsayılan ve `LC_ALL=tr_TR.UTF-8`).
+* İzole geçici dizinde `./scripts/update_install.sh --to <tmp>` `cmp` doğrulaması ve `aiterm CLI çalışıyor` geçti.
+
+---
+
 ## v2.0.11 - Kolay Model Değiştirme (`aiterm model`), Gelişmiş Yardım (`help`/`howto`) ve LAN Maliyet Düzeltmesi (2026-12-30)
 
 ### 🚀 Yeni Özellikler

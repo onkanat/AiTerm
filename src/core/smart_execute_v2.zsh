@@ -78,6 +78,7 @@ _smart_source_module "cache.zsh"
 _smart_source_module "providers.zsh"
 _smart_source_module "cross_shell.zsh"
 _smart_source_module "wizard.zsh"
+_smart_source_module "msajan_bridge.zsh"
 
 # =================== TEMEL FONKSİYONLAR =====================
 
@@ -140,6 +141,7 @@ _smart_is_ai_agent() {
     [[ -n "${ANTIGRAVITY:-}" ]] && return 0
     [[ -n "${ANTIGARVTY:-}" ]] && return 0
     [[ -n "${AI_TERMINAL:-}" ]] && return 0
+    [[ -n "${MSAJAN_SESSION:-}" ]] && return 0
     [[ -n "${INSIDE_EMACS:-}" ]] && return 0
     [[ "${TERM:-}" == "dumb" ]] && return 0
     return 1
@@ -182,6 +184,8 @@ MAX_FORMAT_RETRIES="${MAX_FORMAT_RETRIES:-2}"
 MAX_FORMAT_ERRORS="${MAX_FORMAT_ERRORS:-3}"
 SMART_EXECUTE_TRACE="${SMART_EXECUTE_TRACE:-0}"
 SMART_EXECUTE_TRACE_FILE="${SMART_EXECUTE_TRACE_FILE:-}"
+MSAJAN_BIN="${MSAJAN_BIN:-}"
+MSAJAN_DEFAULT_FLAGS="${MSAJAN_DEFAULT_FLAGS:---izle}"
 AZURE_OPENAI_ENDPOINT="${AZURE_OPENAI_ENDPOINT:-}"
 AZURE_OPENAI_DEPLOYMENT="${AZURE_OPENAI_DEPLOYMENT:-}"
 AZURE_OPENAI_MODEL="${AZURE_OPENAI_MODEL:-}"
@@ -834,9 +838,89 @@ smart_accept_line() {
             user_command="${user_command}\n[STDERR (son 5 satır)]:\n${pipe_err_tail}"
         fi
         
+    elif [[ "$original_command" == *"| @!"* ]] || [[ "$original_command" == *"|@!"* ]]; then
+        local pre_pipe
+        local post_pipe
+        if [[ "$original_command" == *"| @!"* ]]; then
+            pre_pipe="${original_command%%| @!*}"
+            post_pipe="${original_command#*| @!}"
+        else
+            pre_pipe="${original_command%%|@!*}"
+            post_pipe="${original_command#*|@!}"
+        fi
+        pre_pipe="${pre_pipe## }"
+        pre_pipe="${pre_pipe%% }"
+        post_pipe="${post_pipe## }"
+        post_pipe="${post_pipe%% }"
+
+        local c_bred="$(_se_ansi '1;31')" c_rst="$(_se_ansi '0')"
+        if _is_blacklisted "$pre_pipe"; then
+            print -r -- ""
+            print -r -- "${c_bred}🚫 GÜVENLİK UYARISI: '| @!' hattındaki komut kara listeye takıldı.${c_rst}"
+            _smart_log "PIPE_BLACKLIST_BLOCKED" "$pre_pipe"
+            BUFFER=""
+            zle redisplay
+            return
+        fi
+
+        if [[ "$(whence -w _msajan_resolve_bin 2>/dev/null)" != *function* ]] || ! _msajan_resolve_bin >/dev/null 2>&1; then
+            print -r -- ""
+            [[ "$(whence -w _msajan_print_missing_hint 2>/dev/null)" == *function* ]] && _msajan_print_missing_hint || print -r -- "❌ msajan bulunamadı." >&2
+            BUFFER=""
+            zle redisplay
+            return
+        fi
+
+        _tty_spinner_show "⏳ Komut çalıştırılıyor ve çıktısı msajan'a aktarılıyor..."
+        local pipe_stderr="${TMPDIR:-/tmp}/smart_execute_pipe_$$.err"
+        local pipe_out
+        pipe_out=$(eval "$pre_pipe" 2>"$pipe_stderr" | head -c 4096)
+        local pipe_rc=$?
+        local pipe_err_tail=""
+        [[ -s "$pipe_stderr" ]] && pipe_err_tail=$(tail -n 5 "$pipe_stderr")
+        rm -f "$pipe_stderr"
+        _tty_spinner_clear
+
+        if [[ -z "$pipe_out" ]]; then
+            pipe_out="(Komut boş çıktı döndürdü)"
+        fi
+        local pipe_task="${post_pipe:-Yukarıdaki komutun çıktısını ve varsa hatasını incele}"
+        local combined_task="${pipe_task}"$'\n\n'"[ÇALIŞTIRILAN KOMUT]: ${pre_pipe}"$'\n'"[ÇIKIŞ KODU]: ${pipe_rc}"$'\n'"[KOMUT ÇIKTISI]:"$'\n'"${pipe_out}"
+        if [[ -n "$pipe_err_tail" ]]; then
+            combined_task+=$'\n'"[STDERR (son 5 satır)]:"$'\n'"${pipe_err_tail}"
+        fi
+
+        _smart_log "MSAJAN_PIPE_HANDOFF" "cmd: $pre_pipe | task: $pipe_task"
+        BUFFER="$(_msajan_build_run_cmd "$combined_task")"
+        zle $_SMART_EXECUTE_ORIG_ACCEPT_LINE
+        return
+
     elif [[ "$original_command" == @@* ]]; then
         mode="chat"
         user_command="${original_command#@@}"
+    elif [[ "$original_command" == @!* ]]; then
+        local ms_task="${original_command#@!}"
+        ms_task="${ms_task## }"
+        ms_task="${ms_task%% }"
+        local c_red="$(_se_ansi '31')" c_rst="$(_se_ansi '0')"
+        if [[ -z "$ms_task" ]]; then
+            print -r -- "" >&2
+            print -r -- "${c_red}❌ Hata: msajan'a gönderilecek görev boş!${c_rst}" >&2
+            BUFFER=""
+            zle redisplay
+            return
+        fi
+        if [[ "$(whence -w _msajan_resolve_bin 2>/dev/null)" != *function* ]] || ! _msajan_resolve_bin >/dev/null 2>&1; then
+            print -r -- ""
+            [[ "$(whence -w _msajan_print_missing_hint 2>/dev/null)" == *function* ]] && _msajan_print_missing_hint || print -r -- "❌ msajan bulunamadı." >&2
+            BUFFER=""
+            zle redisplay
+            return
+        fi
+        _smart_log "MSAJAN_HANDOFF" "$ms_task"
+        BUFFER="$(_msajan_build_run_cmd "$ms_task")"
+        zle $_SMART_EXECUTE_ORIG_ACCEPT_LINE
+        return
     elif [[ "$original_command" == @\?* ]]; then
         mode="explanation"
         user_command="${original_command#@?}"
@@ -1004,8 +1088,17 @@ smart_accept_line() {
         return
     fi
 
+    local has_msajan=false
+    if [[ "$(whence -w _msajan_resolve_bin 2>/dev/null)" == *function* ]] && _msajan_resolve_bin >/dev/null 2>&1; then
+        has_msajan=true
+    fi
+    local prompt_text='?Çalıştır [E], Düzenle [D], Açıkla [A], İptal [diğer]? '
+    if [[ "$has_msajan" == "true" ]]; then
+        prompt_text='?Çalıştır [E], Düzenle [D], Açıkla [A], msajan [M], İptal [diğer]? '
+    fi
+
     while true; do
-        read -k1 -r '?Çalıştır [E], Düzenle [D], Açıkla [A], İptal [diğer]? '
+        read -k1 -r "$prompt_text"
         echo
 
         if [[ $REPLY =~ ^[Ee]$ ]]; then
@@ -1026,6 +1119,12 @@ smart_accept_line() {
             else
                 print -r -- "${c_red}❌ Açıklama alınamadı.${c_reset}"
             fi
+        elif [[ "$has_msajan" == "true" && $REPLY =~ ^[Mm]$ ]]; then
+            local handoff_task="${user_command} (AiTerm ilk önerisi: ${suggested_command})"
+            _smart_log "HANDOFF_MSAJAN" "Input: $user_command | Suggestion: $suggested_command"
+            BUFFER="$(_msajan_build_run_cmd "$handoff_task")"
+            zle $_SMART_EXECUTE_ORIG_ACCEPT_LINE
+            break
         else
             _smart_log "CANCEL" "Input: $user_command"
             BUFFER=""
@@ -1419,8 +1518,9 @@ _smart_howto() {
   @<istek>     Doğal dil isteğini terminal komutuna çevirir (onay ister)
   @?<komut>    Komutun ne yaptığını çalıştırmadan açıklar
   @@<soru>     Terminalden çıkmadan LLM ile serbest sohbet eder
+  @!<görev>    Çok adımlı görevi msajan'a devreder (opsiyonel; | @! çıktı aktarır)
   /<komut>     LLM'i atlayıp komutu doğrudan çalıştırır
-  Onay tuşları: [E] Çalıştır, [D] Düzenle, [A] Açıkla, [H] İptal (risk rozetiyle)
+  Onay tuşları: [E] Çalıştır, [D] Düzenle, [A] Açıkla, [M] msajan (kuruluysa), [H] İptal
 EOF
         [[ "$print_all" == "true" ]] && print -r -- ""
     fi
@@ -1453,6 +1553,9 @@ EOF
     -s, --summary                      Çıktıyı LLM ile özetle
     -n, --no-strip                     ANSI renk kodlarını koru
   aiterm run -- <komut> <arg...>       eval kullanmadan doğrudan çalıştır
+  aiterm agent "<görev>"               Çok adımlı görevi msajan'a devret (opsiyonel)
+  aiterm agent status|check|sessions   msajan durum/kapı/oturum alt komutları
+  aiterm onay                          msajan onay kuyruğu ve karar ekranı
   AITERM_AUTO_WRAP=true                Yüksek çıktılı araçları otomatik sar
   NO_COLOR=1                           Tüm renkli çıktıları kapat
 EOF
@@ -1591,6 +1694,24 @@ smart_execute_command() {
                 echo "İz dosyası bulunamadı: $trace_file (etkinleştirmek için: SMART_EXECUTE_TRACE=1)"
             fi
             ;;
+        "agent")
+            shift
+            if [[ "$(whence -w _msajan_exec_agent 2>/dev/null)" == *function* ]]; then
+                _msajan_exec_agent "$@"
+            else
+                echo "msajan köprü modülü yüklü değil" >&2
+                return 127
+            fi
+            ;;
+        "onay")
+            shift
+            if [[ "$(whence -w _msajan_exec_agent 2>/dev/null)" == *function* ]]; then
+                _msajan_exec_agent onay "$@"
+            else
+                echo "msajan köprü modülü yüklü değil" >&2
+                return 127
+            fi
+            ;;
         "status")
             echo "Smart Execute Status:"
             echo "  Config Dir: $SMART_EXECUTE_CONFIG_DIR"
@@ -1602,6 +1723,11 @@ smart_execute_command() {
             echo "  Audit Log: ${ENABLE_AUDIT_LOG:-true}"
             echo "  Anomaly Detection: ${ENABLE_ANOMALY_DETECTION:-true}"
             echo "  Trace: ${SMART_EXECUTE_TRACE:-0}"
+            local ms_bin=""
+            if [[ "$(whence -w _msajan_resolve_bin 2>/dev/null)" == *function* ]]; then
+                ms_bin=$(_msajan_resolve_bin 2>/dev/null || true)
+            fi
+            echo "  msajan Bridge: ${ms_bin:-bulunamadı (opsiyonel)}"
             if [[ "$(whence -w _session_budget_status 2>/dev/null)" == *function* ]]; then
                 _session_budget_status | sed 's/^/  /'
             fi

@@ -49,6 +49,11 @@ Model Yönetimi:
     -s, --summary                  Çıktıyı LLM ile özetle
     -n, --no-strip                 ANSI renk/imleç kodlarını koru
 
+Ajan Köprüsü (opsiyonel msajan):
+  agent "<görev>"                  Görevi bulunduğun dizinde msajan'a devret
+  agent status|check|sessions      msajan durum/kapı/oturum komutlarını çalıştır
+  onay [arg...]                    msajan onay kuyruğu ve karar ekranını aç
+
 Durum, Bütçe, İz & Önbellek:
   setup                            Kurulum sihirbazını çalıştır
   status                           Sağlayıcı, model, uç nokta ve bütçe özeti
@@ -66,9 +71,11 @@ Rehber:
   howto [konu]                     Pratik kullanım rehberi (shell|model|cli|debug|security|all)
 
 İnteraktif Kabuk Kısayolları (zsh):
-  @<istek>                         Komut öner (onaylı)
+  @<istek>                         Komut öner (onaylı; [M] ile msajan'a devret)
   @?<komut>                        Komutu açıkla
   @@<soru>                         Serbest sohbet
+  @!<görev>                        Çok adımlı görevi msajan'a devret (opsiyonel)
+  <komut> | @!<görev>              Çıktıyı msajan görevine ekle
   /<komut>                         LLM olmadan doğrudan çalıştır
 
 Hızlı Örnekler:
@@ -381,6 +388,22 @@ case "$subcommand" in
         [[ -z "$cmd" ]] && { echo "Error: No command specified to explain." >&2; exit 1; }
         _call_llm "$cmd" "explanation"
         exit $?
+        ;;
+    "agent")
+        if [[ "$(whence -w _msajan_exec_agent 2>/dev/null)" == *function* ]]; then
+            _msajan_exec_agent "$@"
+            exit $?
+        fi
+        echo "Error: msajan köprü modülü yüklü değil." >&2
+        exit 127
+        ;;
+    "onay")
+        if [[ "$(whence -w _msajan_exec_agent 2>/dev/null)" == *function* ]]; then
+            _msajan_exec_agent onay "$@"
+            exit $?
+        fi
+        echo "Error: msajan köprü modülü yüklü değil." >&2
+        exit 127
         ;;
     "model")
         smart_execute_command model "$@"

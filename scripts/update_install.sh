@@ -28,7 +28,7 @@ cp -R "$INSTALL_DIR" "$BACKUP"
 echo -e "${YELLOW}⚠️  Yedek: $BACKUP${NC}"
 
 cp "$PROJECT_ROOT/src/core/smart_execute_v2.zsh" "$INSTALL_DIR/"
-for m in security cache providers cross_shell wizard; do
+for m in security cache providers cross_shell wizard msajan_bridge; do
     cp "$PROJECT_ROOT/src/modules/$m.zsh" "$INSTALL_DIR/"
 done
 
@@ -54,7 +54,7 @@ check() {
 }
 
 check "$INSTALL_DIR/smart_execute_v2.zsh" "$PROJECT_ROOT/src/core/smart_execute_v2.zsh"
-for m in security cache providers cross_shell wizard; do
+for m in security cache providers cross_shell wizard msajan_bridge; do
     check "$INSTALL_DIR/$m.zsh" "$PROJECT_ROOT/src/modules/$m.zsh"
 done
 check "$INSTALL_DIR/bin/aiterm" "$PROJECT_ROOT/src/core/aiterm"

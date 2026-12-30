@@ -123,6 +123,7 @@ modules=(
     "src/modules/providers.zsh"
     "src/modules/cross_shell.zsh"
     "src/modules/wizard.zsh"
+    "src/modules/msajan_bridge.zsh"
     "src/modules/cache.zsh"
     "config/security.conf"
     "config/blacklist.txt"

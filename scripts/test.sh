@@ -716,6 +716,83 @@ run_tests() {
     )" "ok"
 
     echo ""
+    echo "🤝 msajan Bridge Tests"
+    echo "----------------------"
+
+    test_file_exists "src/modules/msajan_bridge.zsh"
+    test_function_exists "_msajan_resolve_bin"
+    test_function_exists "_msajan_build_run_cmd"
+    test_function_exists "_msajan_exec_agent"
+
+    test_assert "_msajan_resolve_bin honors MSAJAN_BIN and rejects invalid explicit path" "(
+        tmp_dir=\"\$(mktemp -d)\"
+        fake=\"\$tmp_dir/msajan\"
+        printf '#!/bin/sh\nexit 0\n' > \"\$fake\"
+        chmod +x \"\$fake\"
+        good=\$(MSAJAN_BIN=\"\$fake\" _msajan_resolve_bin)
+        MSAJAN_BIN=\"\$tmp_dir/missing\" _msajan_resolve_bin >/dev/null 2>&1
+        bad_rc=\$?
+        rm -rf \"\$tmp_dir\"
+        [[ \"\$good\" == \"\$fake\" && \$bad_rc -ne 0 ]] && echo 'ok' || echo \"fail:\$good:\$bad_rc\"
+    )" "ok"
+
+    test_assert "_msajan_build_run_cmd safely quotes quotes, command substitution and newlines" "(
+        tmp_dir=\"\$(mktemp -d)\"
+        fake=\"\$tmp_dir/msajan\"
+        marker=\"\$tmp_dir/pwned\"
+        cat > \"\$fake\" <<'FAKEEOF'
+#!/bin/sh
+printf '%s\n' \"\$@\"
+FAKEEOF
+        chmod +x \"\$fake\"
+        raw_task=\$'o'\''nun \$(touch '\"\$marker\"\$') testi\nikinci satir'
+        built=\$(MSAJAN_BIN=\"\$fake\" MSAJAN_DEFAULT_FLAGS='--izle' _msajan_build_run_cmd \"\$raw_task\")
+        out=\$(eval \"\$built\")
+        exists=0
+        [[ -e \"\$marker\" ]] && exists=1
+        rm -rf \"\$tmp_dir\"
+        [[ \$exists -eq 0 && \"\$out\" == *\"\$raw_task\"* && \"\$out\" == \$'run\n--izle'* ]] && echo 'ok' || echo \"fail:exists=\$exists\"
+    )" "ok"
+
+    test_assert "MSAJAN_SESSION enables _smart_is_ai_agent and blocks nested exec unless --allow-nested" "(
+        tmp_dir=\"\$(mktemp -d)\"
+        fake=\"\$tmp_dir/msajan\"
+        printf '#!/bin/sh\nprintf \"%%s|\" \"\$@\"\n' > \"\$fake\"
+        chmod +x \"\$fake\"
+        MSAJAN_SESSION=sess-1 _smart_is_ai_agent
+        ai_rc=\$?
+        MSAJAN_BIN=\"\$fake\" MSAJAN_SESSION=sess-1 _msajan_exec_agent 'gorev' >/dev/null 2>&1
+        nest_rc=\$?
+        allowed_out=\$(MSAJAN_BIN=\"\$fake\" MSAJAN_SESSION=sess-1 _msajan_exec_agent --allow-nested 'gorev')
+        allow_rc=\$?
+        rm -rf \"\$tmp_dir\"
+        [[ \$ai_rc -eq 0 && \$nest_rc -eq 2 && \$allow_rc -eq 0 && \"\$allowed_out\" == 'run|--izle|gorev|' ]] && echo 'ok' || echo \"fail:\$ai_rc:\$nest_rc:\$allow_rc:\$allowed_out\"
+    )" "ok"
+
+    test_assert "aiterm agent and onay forward flags, keep cwd and pass status/onay directly" "(
+        tmp_dir=\"\$(mktemp -d)\"
+        cfg_dir=\"\$tmp_dir/cfg\"
+        work_dir=\"\$tmp_dir/work\"
+        mkdir -p \"\$cfg_dir\" \"\$work_dir\"
+        fake=\"\$tmp_dir/msajan\"
+        cat > \"\$fake\" <<'FAKEEOF'
+#!/bin/sh
+printf 'CWD=%s|' \"\$(pwd)\"
+for a in \"\$@\"; do printf '[%s]' \"\$a\"; done
+printf '\n'
+FAKEEOF
+        chmod +x \"\$fake\"
+        repo_aiterm=\"\$(pwd)/src/core/aiterm\"
+        r1=\$(cd \"\$work_dir\" && SMART_EXECUTE_CONFIG_DIR=\"\$cfg_dir\" MSAJAN_BIN=\"\$fake\" zsh \"\$repo_aiterm\" agent 'ilk gorev')
+        r2=\$(cd \"\$work_dir\" && SMART_EXECUTE_CONFIG_DIR=\"\$cfg_dir\" MSAJAN_BIN=\"\$fake\" zsh \"\$repo_aiterm\" agent --no-izle --uc local-107 'ikinci')
+        r3=\$(cd \"\$work_dir\" && SMART_EXECUTE_CONFIG_DIR=\"\$cfg_dir\" MSAJAN_BIN=\"\$fake\" zsh \"\$repo_aiterm\" agent status --json)
+        r4=\$(cd \"\$work_dir\" && SMART_EXECUTE_CONFIG_DIR=\"\$cfg_dir\" MSAJAN_BIN=\"\$fake\" zsh \"\$repo_aiterm\" onay --json)
+        real_work=\"\$(cd \"\$work_dir\" && pwd)\"
+        rm -rf \"\$tmp_dir\"
+        [[ \"\$r1\" == \"CWD=\$real_work|[run][--izle][ilk gorev]\" && \"\$r2\" == \"CWD=\$real_work|[run][--uc][local-107][ikinci]\" && \"\$r3\" == \"CWD=\$real_work|[status][--json]\" && \"\$r4\" == \"CWD=\$real_work|[onay][--json]\" ]] && echo 'ok' || echo \"fail:\$real_work;;\$r1;;\$r2;;\$r3;;\$r4\"
+    )" "ok"
+
+    echo ""
     
     # Sonuçları göster
     echo "📊 Test Results"

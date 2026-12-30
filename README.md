@@ -79,10 +79,12 @@ Smart Execute, çoklu shell desteği olan gelişmiş bir akıllı komut yorumlay
 - **Kullanıcı Onayı:** Risk seviyesine göre kullanıcı onayı ister
 - **Özelleştirilebilir:** Tüm ayarlar kullanıcı tarafından yapılandırılabilir
 - **Gelişmiş İndikatör Desteği:**
-  - `@istek`: Standart modda doğal dil isteği gönderir (Basit işlerde Ollama, karmaşık işlerde Gemini kullanılır).
+  - `@istek`: Standart modda doğal dil isteği gönderir (Basit işlerde Ollama, karmaşık işlerde Gemini kullanılır). Onay menüsünde `msajan` kuruluysa `[M]` tuşuyla görevi doğrudan çok adımlı ajana devredebilirsiniz.
   - `@?istek`: Bir komutun ne işe yaradığına dair LLM'den açıklama ister
   - `@@istek`: Chat modunda doğal dil isteği gönderir (LLM ile doğrudan sohbet eder).
   - `komut | @@istek`: Komutun çıktısını LLM'e göndererek üzerine sohbet etmenizi sağlar (Örn: `ls -la | @@ bu dosyalar ne işe yarıyor?`).
+  - `@!görev`: Çok adımlı görevi opsiyonel `msajan` (`mini-swe-ajan`) ajanına bulunduğunuz dizinde devreder (`BUFFER` + `zle .accept-line` ile gerçek TTY korunur).
+  - `komut | @!görev`: Komutun çıktısını (kara liste kontrollü, ilk 4 KB stdout + son 5 satır stderr + çıkış kodu) `msajan` görevine ekler.
   - `/komut`: Komutu LLM'e göndermeden doğrudan çalıştırır
 
 ## Kurulum
@@ -140,7 +142,8 @@ AiTerm/
 │   │   ├── providers.zsh         # LLM provider'ları, bütçe, biçim koruması ve iz kaydı
 │   │   ├── cache.zsh             # Cache sistemi
 │   │   ├── cross_shell.zsh       # Cross-shell desteği
-│   │   └── wizard.zsh            # Kurulum sihirbazı
+│   │   ├── wizard.zsh            # Kurulum sihirbazı
+│   │   └── msajan_bridge.zsh     # Opsiyonel msajan (mini-swe-ajan) köprüsü
 │   └── experimental/             # Deneysel özellikler
 ├── config/                       # Konfigürasyon dosyaları
 │   ├── security.conf            # Güvenlik, bütçe ve iz ayarları
@@ -214,7 +217,8 @@ aiterm <subcommand> [options] [arguments]
 4. **`aiterm explain "<command>"`**: Belirtilen komutun ne işe yaradığını açıklar.
 5. **`aiterm model [show|list|<model>|<sağlayıcı> [<model> [url]]]`**: Aktif LLM sağlayıcısını, model adını ve isteğe bağlı uç nokta URL'sini tek komutla görüntüler/değiştirir (`smart-execute model` ile aynı).
 6. **`aiterm howto [shell|model|cli|debug|security]`** ve **`aiterm help [konu]`**: Gruplanmış yardım ve pratik kullanım rehberini çevrimdışı gösterir.
-7. **`aiterm status` / `setup` / `logs` / `audit` / `budget` / `budget-reset` / `trace` / `cache-*`**: Yapılandırma, bütçe, iz ve önbellek yönetimi araçları.
+7. **`aiterm agent "<görev>"`** / **`aiterm agent status|check|sessions`** / **`aiterm onay`**: Opsiyonel `msajan` (`mini-swe-ajan`) köprüsü; görevleri bulunduğunuz `$PWD` dizininde çalıştırır (`MSAJAN_BIN` ve `MSAJAN_DEFAULT_FLAGS` ile yapılandırılır).
+8. **`aiterm status` / `setup` / `logs` / `audit` / `budget` / `budget-reset` / `trace` / `cache-*`**: Yapılandırma, bütçe, iz ve önbellek yönetimi araçları.
    - `status`, `model`, `howto`, `help`, `setup`, `logs`, `audit`, `budget`, `budget-reset`, `trace`, `cache-stats`, `cache-prune`, `cache-invalidate`, `cache-clear`, `ask`, `explain` TTY olmayan ortamlarda (ajan, CI, pipe) da çalışır.
    - İnteraktif Zsh onayında `[E]` Çalıştır, `[D]` Düzenle, `[A]` Açıkla (çalıştırmadan önce komutu LLM'e açıklatıp onaya döner) ve risk rozeti (`Düşük`/`Orta`/`Yüksek`) sunulur; tüm çıktılar `NO_COLOR` çevre değişkenine ve non-TTY spinner korumasına uyar.
 
@@ -277,6 +281,28 @@ export AZURE_OPENAI_DEPLOYMENT="gpt-4o-mini"
 export AZURE_OPENAI_API_KEY="your-azure-key"   # veya ~/.config/smart_execute/azure_api_key (600)
 aiterm ask "son 10 log satırını göster"
 ```
+
+#### Opsiyonel `msajan` (`mini-swe-ajan`) Köprüsü:
+
+İki proje tamamen bağımsızdır: `msajan` kurulu değilse AiTerm normal şekilde çalışır; `msajan` da AiTerm'e ihtiyaç duymaz. Köprü yalnızca çalıştırılabilir ikili bulunduğunda (`MSAJAN_BIN` → `PATH` içindeki `msajan` → `~/Git/mini-swe-ajan/bin/msajan`) devreye girer.
+
+```bash
+# Kabuktan doğrudan çok adımlı göreve geçiş (gerçek TTY korunur)
+@!testleri koş ve başarısız olan testi incele
+pytest | @!bu hatanın kök nedenini bul ve düzelt
+
+# CLI üzerinden
+aiterm agent "depo yapısını özetle"
+aiterm agent --no-izle --uc local-107 "hata ayıkla"
+aiterm agent status --json
+aiterm onay
+```
+
+| Parametre | Varsayılan | Açıklama |
+| --- | --- | --- |
+| `MSAJAN_BIN` | `""` | Açık `msajan` yürütülebilir yolu (tanımlıysa yalnız bu yol kabul edilir) |
+| `MSAJAN_DEFAULT_FLAGS` | `--izle` | `msajan run` çağrısına eklenen varsayılan bayraklar (`--no-izle` ile atlanır) |
+| `MSAJAN_ALLOW_NESTED` | `0` | `MSAJAN_SESSION` tanımlı iken iç içe `msajan` çalıştırmaya izin verir |
 
 #### `qwen35-ajan` (v29) Yerel Kurulumu:
 
