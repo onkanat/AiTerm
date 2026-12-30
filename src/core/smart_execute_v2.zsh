@@ -1039,6 +1039,459 @@ smart_accept_line() {
 # Sihirbazın tek uygulaması src/modules/wizard.zsh içindedir (_create_config_wizard).
 # Burada kopyası tutulmuyordu: iki tanım birbirini gölgeliyor ve bakımı bölüyordu.
 
+# =================== MODEL YÖNETİMİ VE REHBER =====================
+
+_smart_config_file() {
+    if [[ -f "$SMART_EXECUTE_CONFIG_DIR/.smart_execute_security.conf" ]]; then
+        print -r -- "$SMART_EXECUTE_CONFIG_DIR/.smart_execute_security.conf"
+    elif [[ -f "$SMART_EXECUTE_CONFIG_DIR/security.conf" ]]; then
+        print -r -- "$SMART_EXECUTE_CONFIG_DIR/security.conf"
+    else
+        print -r -- "$SMART_EXECUTE_CONFIG_DIR/.smart_execute_security.conf"
+    fi
+}
+
+_smart_config_set_kv() {
+    local key="$1"
+    local value="$2"
+
+    if [[ ! "$key" =~ '^[A-Z0-9_]+$' ]]; then
+        print -r -- "❌ Geçersiz yapılandırma anahtarı: $key" >&2
+        return 1
+    fi
+    if [[ "$value" == *$'\n'* || "$value" == *$'\r'* ]]; then
+        print -r -- "❌ Yapılandırma değeri satır sonu içeremez: $key" >&2
+        return 1
+    fi
+
+    local conf_dir="${SMART_EXECUTE_CONFIG_DIR:-$HOME/.config/smart_execute}"
+    mkdir -p "$conf_dir" 2>/dev/null || return 1
+    chmod 700 "$conf_dir" 2>/dev/null || true
+
+    local conf_file
+    conf_file=$(_smart_config_file)
+
+    local escaped
+    escaped=$(KV_VAL="$value" perl -e '
+        $v = $ENV{KV_VAL};
+        $v =~ s/([\\"`\$])/\\$1/g;
+        print $v;
+    ') || return 1
+
+    local tmp_file
+    tmp_file=$(mktemp "${conf_dir}/.conf.tmp.XXXXXX") || return 1
+
+    if [[ -f "$conf_file" ]]; then
+        if ! (
+            umask 077
+            KV_KEY="$key" KV_ESC="$escaped" perl -ne '
+                BEGIN { $k = $ENV{KV_KEY}; $e = $ENV{KV_ESC}; $done = 0; $ends_nl = 1; }
+                if (/^\s*\Q$k\E=/) {
+                    if (!$done) {
+                        print "\n" unless $ends_nl;
+                        print "$k=\"$e\"\n";
+                        $done = 1;
+                        $ends_nl = 1;
+                    }
+                    next;
+                }
+                print;
+                $ends_nl = /\n\z/;
+                END {
+                    if (!$done) {
+                        print "\n" unless $ends_nl;
+                        print "$k=\"$e\"\n";
+                    }
+                }
+            ' "$conf_file" > "$tmp_file"
+        ); then
+            rm -f "$tmp_file"
+            return 1
+        fi
+    else
+        ( umask 077; print -r -- "${key}=\"${escaped}\"" > "$tmp_file" ) || { rm -f "$tmp_file"; return 1; }
+    fi
+
+    chmod 600 "$tmp_file" 2>/dev/null || true
+    mv "$tmp_file" "$conf_file" || { rm -f "$tmp_file"; return 1; }
+    chmod 600 "$conf_file" 2>/dev/null || true
+
+    typeset -g "${key}=${value}"
+    if [[ "$(whence -w _refresh_model_map 2>/dev/null)" == *function* ]]; then
+        _refresh_model_map
+    fi
+}
+
+_smart_provider_model_key() {
+    case "$1" in
+        "ollama")        print -r -- "LLM_MODEL" ;;
+        "ollama_remote") print -r -- "OLLAMA_REMOTE_MODEL" ;;
+        "openai")        print -r -- "OPENAI_MODEL" ;;
+        "azure")         print -r -- "AZURE_OPENAI_DEPLOYMENT" ;;
+        "anthropic")     print -r -- "ANTHROPIC_MODEL" ;;
+        "gemini")        print -r -- "GEMINI_MODEL" ;;
+        *)               return 1 ;;
+    esac
+}
+
+_smart_active_model() {
+    local provider="${LLM_PROVIDER:-ollama}"
+    case "$provider" in
+        "ollama")        print -r -- "${LLM_MODEL:-gemma3:1b-it-qat}" ;;
+        "ollama_remote") print -r -- "${OLLAMA_REMOTE_MODEL:-${LLM_MODEL:-gemma3:1b-it-qat}}" ;;
+        "openai")        print -r -- "${OPENAI_MODEL:-gpt-4o-mini}" ;;
+        "azure")         print -r -- "${AZURE_OPENAI_DEPLOYMENT:-${OPENAI_MODEL:-gpt-4o-mini}}" ;;
+        "anthropic")     print -r -- "${ANTHROPIC_MODEL:-claude-3-5-haiku-latest}" ;;
+        "gemini")        print -r -- "${GEMINI_MODEL:-gemini-3.1-pro-preview}" ;;
+        *)               print -r -- "${LLM_MODEL:-unknown}" ;;
+    esac
+}
+
+_smart_active_endpoint() {
+    local provider="${LLM_PROVIDER:-ollama}"
+    case "$provider" in
+        "ollama")
+            local base="${LLM_URL:-http://localhost:11434}"
+            base="${base%/}"
+            base="${base%/api/generate}"
+            base="${base%/api/chat}"
+            if [[ "${OLLAMA_API_MODE:-chat}" == "generate" ]]; then
+                print -r -- "${base}/api/generate"
+            else
+                print -r -- "${base}/api/chat"
+            fi
+            ;;
+        "ollama_remote")
+            local rem=""
+            if [[ "$(whence -w _ollama_remote_url 2>/dev/null)" == *function* ]]; then
+                rem=$(_ollama_remote_url 2>/dev/null || true)
+            else
+                rem="${OLLAMA_REMOTE_URL:-}"
+            fi
+            print -r -- "${rem:-(tanımlı değil)}"
+            ;;
+        "openai")
+            if [[ "$(whence -w _openai_url 2>/dev/null)" == *function* ]]; then
+                _openai_url
+            else
+                print -r -- "${OPENAI_BASE_URL:-https://api.openai.com/v1/chat/completions}"
+            fi
+            ;;
+        "azure")
+            if [[ "$(whence -w _azure_openai_url 2>/dev/null)" == *function* ]]; then
+                _azure_openai_url 2>/dev/null || print -r -- "(tanımlı değil)"
+            else
+                print -r -- "${AZURE_OPENAI_ENDPOINT:-(tanımlı değil)}"
+            fi
+            ;;
+        "anthropic")
+            if [[ "$(whence -w _anthropic_url 2>/dev/null)" == *function* ]]; then
+                _anthropic_url
+            else
+                print -r -- "${ANTHROPIC_BASE_URL:-https://api.anthropic.com/v1/messages}"
+            fi
+            ;;
+        "gemini")
+            print -r -- "${LLM_PROVIDERS[gemini]:-https://generativelanguage.googleapis.com/v1beta/models}"
+            ;;
+        *)
+            print -r -- "(bilinmiyor)"
+            ;;
+    esac
+}
+
+_smart_model_command() {
+    local sub="${1:-}"
+    local conf_file
+    conf_file=$(_smart_config_file)
+
+    case "$sub" in
+        ""|"show")
+            print -r -- "Aktif LLM:"
+            print -r -- "  Sağlayıcı : ${LLM_PROVIDER:-ollama}"
+            print -r -- "  Model     : $(_smart_active_model)"
+            print -r -- "  Uç Nokta  : $(_smart_active_endpoint)"
+            print -r -- "  Ayar      : $conf_file"
+            print -r -- ""
+            print -r -- "Kayıtlı Modeller:"
+            print -r -- "  ollama        : ${LLM_MODEL:-gemma3:1b-it-qat}"
+            [[ -n "${OLLAMA_REMOTE_URL:-}${OLLAMA_REMOTE_HOST:-}" ]] && \
+                print -r -- "  ollama_remote : ${OLLAMA_REMOTE_MODEL:-${LLM_MODEL:-gemma3:1b-it-qat}} (${OLLAMA_REMOTE_URL:-$OLLAMA_REMOTE_HOST})"
+            print -r -- "  openai        : ${OPENAI_MODEL:-gpt-4o-mini}${OPENAI_BASE_URL:+ ($OPENAI_BASE_URL)}"
+            [[ -n "${AZURE_OPENAI_ENDPOINT:-}${AZURE_OPENAI_DEPLOYMENT:-}" ]] && \
+                print -r -- "  azure         : ${AZURE_OPENAI_DEPLOYMENT:-(yok)} (${AZURE_OPENAI_ENDPOINT:-(yok)})"
+            print -r -- "  anthropic     : ${ANTHROPIC_MODEL:-claude-3-5-haiku-latest}${ANTHROPIC_BASE_URL:+ ($ANTHROPIC_BASE_URL)}"
+            print -r -- "  gemini        : ${GEMINI_MODEL:-gemini-3.1-pro-preview}"
+            print -r -- ""
+            print -r -- "Hızlı Değiştirme:"
+            print -r -- "  aiterm model ollama qwen35-ajan-aiterm"
+            print -r -- "  aiterm model openai qwen4-35b-a3b-q4km http://192.168.1.107:8080/v1"
+            print -r -- "  aiterm model list"
+            return 0
+            ;;
+        "help"|"-h"|"--help")
+            print -r -- "Kullanım: aiterm model [show | list [hedef] | <model> | <sağlayıcı> [<model> [url]]]"
+            print -r -- ""
+            print -r -- "  show                       Aktif ve kayıtlı modelleri göster"
+            print -r -- "  list [sağlayıcı|url]       Sunucudaki modelleri listele (Ollama / OpenAI-uyumlu)"
+            print -r -- "  <sağlayıcı>                Sağlayıcıya geç (kayıtlı model/URL korunur)"
+            print -r -- "  <model>                    Aktif sağlayıcının model adını değiştir"
+            print -r -- "  <sağlayıcı> <model> [url]  Sağlayıcı, model ve isteğe bağlı URL'yi kaydet"
+            print -r -- ""
+            print -r -- "Sağlayıcılar: ollama, ollama_remote, openai, azure, anthropic, gemini"
+            print -r -- "Not: OpenAI/Anthropic için url='default' vererek özel base URL sıfırlanır."
+            print -r -- ""
+            print -r -- "Örnekler:"
+            print -r -- "  aiterm model ollama"
+            print -r -- "  aiterm model ollama qwen35-ajan-aiterm"
+            print -r -- "  aiterm model openai gpt-4o-mini default"
+            print -r -- "  aiterm model openai qwen4-35b-a3b-q4km http://192.168.1.107:8080/v1"
+            print -r -- "  aiterm model list http://192.168.1.107:8080/v1"
+            return 0
+            ;;
+        "list")
+            local target="${2:-${LLM_PROVIDER:-ollama}}"
+            local url="" raw="" models="" key=""
+            local -a auth_hdr=()
+
+            if [[ "$target" == "ollama" ]]; then
+                local base="${LLM_URL:-http://localhost:11434}"
+                base="${base%/}"
+                base="${base%/api/generate}"
+                base="${base%/api/chat}"
+                url="${base}/api/tags"
+                raw=$(curl ${=SMART_EXECUTE_CURL_OPTS:-} -s --max-time 3 "$url" 2>/dev/null)
+                models=$(print -r -- "$raw" | LC_ALL=C jq -r '.models[]?.name // empty' 2>/dev/null)
+            elif [[ "$target" == "ollama_remote" ]]; then
+                local rem=""
+                if [[ "$(whence -w _ollama_remote_url 2>/dev/null)" == *function* ]]; then
+                    rem=$(_ollama_remote_url 2>/dev/null || true)
+                fi
+                if [[ -z "$rem" ]]; then
+                    print -r -- "❌ OLLAMA_REMOTE_URL tanımlı değil." >&2
+                    return 1
+                fi
+                url="${rem%/}/api/tags"
+                raw=$(curl ${=SMART_EXECUTE_CURL_OPTS:-} -s --max-time 3 "$url" 2>/dev/null)
+                models=$(print -r -- "$raw" | LC_ALL=C jq -r '.models[]?.name // empty' 2>/dev/null)
+            elif [[ "$target" == http://* || "$target" == https://* || ( "$target" == "openai" && -n "${OPENAI_BASE_URL:-}" ) ]]; then
+                local base="$target"
+                [[ "$target" == "openai" ]] && base="$OPENAI_BASE_URL"
+                base="${base%/}"
+                base="${base%/chat/completions}"
+                if [[ "$base" == */v1 ]]; then
+                    url="${base}/models"
+                else
+                    url="${base}/v1/models"
+                fi
+                if [[ "$(whence -w _resolve_api_key 2>/dev/null)" == *function* ]]; then
+                    key=$(_resolve_api_key OPENAI_API_KEY openai_api_key 2>/dev/null || true)
+                fi
+                [[ -n "$key" ]] && auth_hdr=(-H "Authorization: Bearer ${key}")
+                raw=$(curl ${=SMART_EXECUTE_CURL_OPTS:-} -s --max-time 3 "${auth_hdr[@]}" "$url" 2>/dev/null)
+                models=$(print -r -- "$raw" | LC_ALL=C jq -r '.data[]?.id // empty' 2>/dev/null)
+            else
+                local configured
+                configured=$(LLM_PROVIDER="$target" _smart_active_model)
+                print -r -- "$target kayıtlı model: $configured"
+                print -r -- "Değiştirmek için: aiterm model $target <model>"
+                return 0
+            fi
+
+            if [[ -z "$raw" ]]; then
+                print -r -- "❌ Sunucudan yanıt alınamadı: $url" >&2
+                return 1
+            fi
+            if [[ -z "$models" ]]; then
+                print -r -- "❌ Model listesi okunamadı veya boş: $url" >&2
+                return 1
+            fi
+            print -r -- "Modeller ($url):"
+            print -r -- "$models" | sed 's/^/  - /'
+            return 0
+            ;;
+        "set")
+            shift
+            ;;
+    esac
+
+    if [[ $# -eq 0 ]]; then
+        print -r -- "❌ Kullanım: aiterm model [show | list [hedef] | <model> | <sağlayıcı> [<model> [url]]]" >&2
+        return 1
+    fi
+
+    local is_known_provider=false
+    case "$1" in
+        ollama|ollama_remote|openai|azure|anthropic|gemini)
+            is_known_provider=true
+            ;;
+    esac
+
+    if [[ $# -eq 1 ]]; then
+        if [[ "$is_known_provider" == "true" ]]; then
+            _smart_config_set_kv "LLM_PROVIDER" "$1" || return 1
+        else
+            local active_prov="${LLM_PROVIDER:-ollama}"
+            local mkey
+            mkey=$(_smart_provider_model_key "$active_prov") || {
+                print -r -- "❌ Bilinmeyen aktif sağlayıcı: $active_prov" >&2
+                return 1
+            }
+            _smart_config_set_kv "$mkey" "$1" || return 1
+        fi
+    elif [[ $# -eq 2 || $# -eq 3 ]]; then
+        local new_prov="$1"
+        local new_model="$2"
+        local new_url="${3:-}"
+        if [[ "$is_known_provider" != "true" ]]; then
+            print -r -- "❌ Bilinmeyen sağlayıcı: $new_prov (geçerli: ollama, ollama_remote, openai, azure, anthropic, gemini)" >&2
+            return 1
+        fi
+        local mkey
+        mkey=$(_smart_provider_model_key "$new_prov") || return 1
+        _smart_config_set_kv "LLM_PROVIDER" "$new_prov" || return 1
+        _smart_config_set_kv "$mkey" "$new_model" || return 1
+
+        if [[ -n "$new_url" ]]; then
+            case "$new_prov" in
+                "openai")
+                    if [[ "$new_url" == "default" || "$new_url" == "official" || "$new_url" == "reset" ]]; then
+                        _smart_config_set_kv "OPENAI_BASE_URL" "" || return 1
+                    else
+                        _smart_config_set_kv "OPENAI_BASE_URL" "$new_url" || return 1
+                        if [[ "$new_url" != *api.openai.com* && -z "${OPENAI_API_KEY:-}" && ! -f "${SMART_EXECUTE_CONFIG_DIR}/openai_api_key" ]]; then
+                            ( umask 077; print -r -- "dummy" > "${SMART_EXECUTE_CONFIG_DIR}/openai_api_key" )
+                            chmod 600 "${SMART_EXECUTE_CONFIG_DIR}/openai_api_key" 2>/dev/null || true
+                            print -r -- "ℹ️  Özel OpenAI-uyumlu uç için dummy anahtar oluşturuldu: ${SMART_EXECUTE_CONFIG_DIR}/openai_api_key (600)"
+                        fi
+                    fi
+                    ;;
+                "ollama")
+                    _smart_config_set_kv "LLM_URL" "$new_url" || return 1
+                    ;;
+                "ollama_remote")
+                    _smart_config_set_kv "OLLAMA_REMOTE_URL" "$new_url" || return 1
+                    ;;
+                "azure")
+                    _smart_config_set_kv "AZURE_OPENAI_ENDPOINT" "$new_url" || return 1
+                    ;;
+                "anthropic")
+                    if [[ "$new_url" == "default" || "$new_url" == "official" || "$new_url" == "reset" ]]; then
+                        _smart_config_set_kv "ANTHROPIC_BASE_URL" "" || return 1
+                    else
+                        _smart_config_set_kv "ANTHROPIC_BASE_URL" "$new_url" || return 1
+                    fi
+                    ;;
+            esac
+        fi
+    else
+        print -r -- "❌ Fazla argüman. Kullanım: aiterm model [<model> | <sağlayıcı> [<model> [url]]]" >&2
+        return 1
+    fi
+
+    print -r -- "✅ Aktif model güncellendi:"
+    print -r -- "  Sağlayıcı : ${LLM_PROVIDER:-ollama}"
+    print -r -- "  Model     : $(_smart_active_model)"
+    print -r -- "  Uç Nokta  : $(_smart_active_endpoint)"
+    print -r -- "  Ayar      : $conf_file"
+    if [[ ! -o interactive ]]; then
+        print -r -- "  (Açık terminallerde yenilemek için: source ~/.zshrc)"
+    fi
+}
+
+_smart_howto() {
+    local topic="${1:-all}"
+    local print_all=false
+
+    case "$topic" in
+        ""|"all") print_all=true ;;
+        shell|kabuk|shortcuts|model|models|provider|cli|run|agent|debug|budget|cache|trace|security|guvenlik|setup) ;;
+        *)
+            print -r -- "❌ Bilinmeyen howto konusu: $topic" >&2
+            print -r -- "Geçerli konular: shell, model, cli, debug, security (veya all)" >&2
+            return 1
+            ;;
+    esac
+
+    if [[ "$print_all" == "true" || "$topic" == (shell|kabuk|shortcuts) ]]; then
+        cat <<'EOF'
+[shell] İnteraktif Kabuk Kısayolları
+  @<istek>     Doğal dil isteğini terminal komutuna çevirir (onay ister)
+  @?<komut>    Komutun ne yaptığını çalıştırmadan açıklar
+  @@<soru>     Terminalden çıkmadan LLM ile serbest sohbet eder
+  /<komut>     LLM'i atlayıp komutu doğrudan çalıştırır
+  Onay tuşları: [E] Çalıştır, [D] Düzenle, [A] Açıkla, [H] İptal (risk rozetiyle)
+EOF
+        [[ "$print_all" == "true" ]] && print -r -- ""
+    fi
+
+    if [[ "$print_all" == "true" || "$topic" == (model|models|provider) ]]; then
+        cat <<'EOF'
+[model] Model ve Sağlayıcı Değiştirme
+  aiterm model                                                Aktif & kayıtlı modelleri göster
+  aiterm model list                                           Aktif sunucudaki modelleri listele
+  aiterm model list http://192.168.1.107:8080/v1              Belirtilen OpenAI-uyumlu uçtaki modeller
+  aiterm model ollama                                         Kayıtlı Ollama modeline geç
+  aiterm model openai                                         Kayıtlı OpenAI modeline geç
+  aiterm model qwen35-ajan-aiterm                             Aktif sağlayıcının model adını değiştir
+  aiterm model ollama qwen35-ajan-aiterm                      Yerel Ollama modelini ayarla
+  aiterm model openai qwen4-35b-a3b-q4km http://192.168.1.107:8080/v1
+  aiterm model openai gpt-4o-mini default                     Resmi api.openai.com ucuna dön
+EOF
+        [[ "$print_all" == "true" ]] && print -r -- ""
+    fi
+
+    if [[ "$print_all" == "true" || "$topic" == (cli|run|agent) ]]; then
+        cat <<'EOF'
+[cli] CLI ve AI Agent Kullanımı
+  aiterm ask "<istek>"                 Komut önerisi al (command modu)
+  aiterm explain "<komut>"             Komutu açıkla (explanation modu)
+  aiterm run "<komut>"                 Çıktıyı ANSI temizleyip bağlam için kırpar
+    -l, --max-lines <n>                Azami satır (varsayılan: 200)
+    -b, --max-bytes <n>                Azami bayt (varsayılan: 10000)
+    -f, --format <raw|markdown|json>   Çıktı biçimi (varsayılan: markdown)
+    -s, --summary                      Çıktıyı LLM ile özetle
+    -n, --no-strip                     ANSI renk kodlarını koru
+  aiterm run -- <komut> <arg...>       eval kullanmadan doğrudan çalıştır
+  AITERM_AUTO_WRAP=true                Yüksek çıktılı araçları otomatik sar
+  NO_COLOR=1                           Tüm renkli çıktıları kapat
+EOF
+        [[ "$print_all" == "true" ]] && print -r -- ""
+    fi
+
+    if [[ "$print_all" == "true" || "$topic" == (debug|budget|cache|trace) ]]; then
+        cat <<'EOF'
+[debug] Bütçe, İz ve Önbellek Yönetimi
+  aiterm status                        Sağlayıcı, model, uç nokta ve bütçe özeti
+  aiterm budget                        Oturum çağrı, süre, maliyet ve biçim hatası sayacı
+  aiterm budget-reset                  Bütçe ve 3/3 biçim hatası kilidini sıfırla
+  SMART_EXECUTE_TRACE=1 aiterm ask ... Anahtar maskeli JSONL iz kaydıyla çalıştır
+  aiterm trace                         Son JSONL iz kayıtlarını göster
+  aiterm cache-stats                   Önbellek istatistikleri
+  aiterm cache-prune                   Süresi dolmuş kayıtları temizle
+  aiterm cache-invalidate "<sorgu>"    Tek bir sorgunun önbelleğini sil
+  aiterm cache-clear                   Tüm önbelleği temizle
+EOF
+        [[ "$print_all" == "true" ]] && print -r -- ""
+    fi
+
+    if [[ "$print_all" == "true" || "$topic" == (security|guvenlik|setup) ]]; then
+        cat <<'EOF'
+[security] Güvenlik ve Kurulum
+  aiterm setup                         Etkileşimli kurulum sihirbazı
+  SECURITY_LEVEL=1|2|3                 1=Paranoid, 2=Dengeli, 3=Rahat
+  aiterm blacklist-refresh             Kara listeyi shipped şablondan yedekli tazele
+  aiterm audit                         Son güvenlik ve LLM denetim kayıtlarını göster
+  SMART_EXECUTE_HISTORY_CONTEXT=false  Kabuk geçmişini LLM bağlamına göndermeyi kapat
+EOF
+    fi
+
+    if [[ "$print_all" == "true" ]]; then
+        print -r -- ""
+        print -r -- "Tek konu için: aiterm howto <shell|model|cli|debug|security>"
+    fi
+}
+
 # =================== YÖNETİM KOMUTLARI =====================
 
 # Smart Execute komutları
@@ -1046,6 +1499,14 @@ smart_execute_command() {
     case "$1" in
         "setup"|"wizard")
             _create_config_wizard
+            ;;
+        "model")
+            shift
+            _smart_model_command "$@"
+            ;;
+        "howto")
+            shift
+            _smart_howto "$@"
             ;;
         "cache-stats")
             if [[ "$(whence -w _cache_stats 2>/dev/null)" == *function* ]]; then
@@ -1134,6 +1595,8 @@ smart_execute_command() {
             echo "Smart Execute Status:"
             echo "  Config Dir: $SMART_EXECUTE_CONFIG_DIR"
             echo "  LLM Provider: ${LLM_PROVIDER:-ollama}"
+            echo "  LLM Model: $(_smart_active_model)"
+            echo "  Endpoint: $(_smart_active_endpoint)"
             echo "  Security Level: ${SECURITY_LEVEL:-2}"
             echo "  Cache: ${ENABLE_CACHE:-true}"
             echo "  Audit Log: ${ENABLE_AUDIT_LOG:-true}"
@@ -1146,6 +1609,7 @@ smart_execute_command() {
         "help"|*)
             echo "Smart Execute Komutları:"
             echo "  smart-execute setup     - Kurulum sihirbazını çalıştır"
+            echo "  smart-execute model [list|<model>|<sağlayıcı> [<model> [url]]] - Model/sağlayıcı değiştir"
             echo "  smart-execute status    - Durum bilgisi göster"
             echo "  smart-execute budget    - Oturum bütçesi ve biçim-hatası durumunu göster"
             echo "  smart-execute budget-reset - Oturum bütçe/hata sayaçlarını sıfırla"
@@ -1157,6 +1621,7 @@ smart_execute_command() {
             echo "  smart-execute cache-invalidate \"<sorgu>\" [mod] - Tekil cache girdisini sil"
             echo "  smart-execute cache-clear - Cache'i temizle"
             echo "  smart-execute blacklist-refresh - Kara listeyi şablondan tazele"
+            echo "  smart-execute howto [shell|model|cli|debug|security] - Pratik kullanım rehberi"
             echo "  smart-execute help      - Bu yardımı göster"
             ;;
     esac

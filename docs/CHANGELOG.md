@@ -1,5 +1,24 @@
 # Changelog - Smart Execute v2.0
 
+## v2.0.11 - Kolay Model Değiştirme (`aiterm model`), Gelişmiş Yardım (`help`/`howto`) ve LAN Maliyet Düzeltmesi (2026-12-30)
+
+### 🚀 Yeni Özellikler
+* **Tek komutla model/sağlayıcı değiştirme (`aiterm model` / `smart-execute model`):**
+  * `_smart_config_file()`, `_smart_config_set_kv()`, `_smart_active_model()`, `_smart_active_endpoint()` ve `_smart_model_command()` eklendi (`src/core/smart_execute_v2.zsh`).
+  * `model` / `model show`, `model list [sağlayıcı|url]` (Ollama `/api/tags` ve OpenAI-uyumlu `/v1/models`), tek argümanla sağlayıcı veya aktif model değiştirme, `<sağlayıcı> <model> [url]` ile uç nokta kaydetme ve `url=default` ile resmi uca dönme desteklenir.
+  * Yinelenen ayar satırları tekilleştirilir, dosya sonu satırbaşı olmayan dosyalarda satır güvenli ayrılır, yapılandırma `600` izinle atomik güncellenir ve özel LAN OpenAI-uyumlu uçlar için eksikse `600` izinli `dummy` `openai_api_key` oluşturulur.
+  * `status` çıktısına `LLM Model` ve `Endpoint` satırları eklendi.
+* **Gruplanmış `aiterm help [konu]` ve `aiterm howto [konu]`:**
+  * `_aiterm_usage()` ve `_smart_howto()` eklendi (`shell`, `model`, `cli`, `debug`, `security`, `all` konuları + Türkçe/kısayol takma adları).
+
+### 🔧 Düzeltmeler
+* **Özel LAN OpenAI-uyumlu uç maliyet tahmini (`providers.zsh`):** `OPENAI_BASE_URL` `api.openai.com` dışındaysa ve özel oran tanımlanmamışsa `_estimate_call_cost()` varsayılan olarak `0.000000` döndürür.
+
+### 🧪 Testler
+* `scripts/test.sh basic` test paketi 72'den **78/78 PASS** seviyesine çıkarıldı (varsayılan ve `LC_ALL=tr_TR.UTF-8`).
+
+---
+
 ## v2.0.10 - Ollama /api/chat (KV Cache), OLLAMA_THINK, macOS BSD İstemi ve qwen35-ajan Uyumu (2026-12-29)
 
 ### 🚀 Yeni Özellikler

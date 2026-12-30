@@ -633,6 +633,88 @@ run_tests() {
         [[ \"\$sp_tr\" == *\"sed -i ''\"* && \"\$sp_tr\" == *'lsof -i :PORT'* && \"\$sp_en\" == *\"sed -i ''\"* && \"\$sp_en\" == *'lsof -i :PORT'* ]] && echo 'ok' || echo 'fail'
     )" "ok"
 
+    test_assert "model command switches provider/model/URL, deduplicates config and keeps 600 perms" "(
+        cfg_dir=\"\$(mktemp -d)\"
+        conf=\"\$cfg_dir/.smart_execute_security.conf\"
+        printf 'LLM_PROVIDER=\"ollama\"\nLLM_MODEL=\"old1\"\nLLM_PROVIDER=\"openai\"\nOPENAI_MODEL=\"gpt-4o-mini\"' > \"\$conf\"
+        SMART_EXECUTE_CONFIG_DIR=\"\$cfg_dir\"
+        smart_execute_command model openai qwen4-35b-a3b-q4km http://192.168.1.107:8080/v1 >/dev/null 2>&1 || { rm -rf \"\$cfg_dir\"; exit 91; }
+        cnt_prov=\$(grep -c '^LLM_PROVIDER=' \"\$conf\")
+        cnt_model=\$(grep -c '^OPENAI_MODEL=' \"\$conf\")
+        perms=\$(stat -f '%Lp' \"\$conf\" 2>/dev/null || stat -c '%a' \"\$conf\" 2>/dev/null)
+        ok_map=\"\$LLM_MODELS[openai]\"
+        rm -rf \"\$cfg_dir\"
+        [[ \"\$cnt_prov\" == '1' && \"\$cnt_model\" == '1' && \"\$perms\" == '600' && \"\$LLM_PROVIDER\" == 'openai' && \"\$OPENAI_MODEL\" == 'qwen4-35b-a3b-q4km' && \"\$OPENAI_BASE_URL\" == 'http://192.168.1.107:8080/v1' && \"\$ok_map\" == 'qwen4-35b-a3b-q4km' ]] && echo 'ok' || echo \"fail:\$cnt_prov:\$cnt_model:\$perms:\$LLM_PROVIDER:\$OPENAI_MODEL:\$ok_map\"
+    )" "ok"
+
+    test_assert "model single-arg switches, dummy LAN key creation and default URL reset" "(
+        cfg_dir=\"\$(mktemp -d)\"
+        SMART_EXECUTE_CONFIG_DIR=\"\$cfg_dir\"
+        unset OPENAI_API_KEY
+        smart_execute_command model openai qwen4-35b-a3b-q4km http://192.168.1.107:8080/v1 >/dev/null 2>&1 || exit 91
+        key_file=\"\$cfg_dir/openai_api_key\"
+        [[ -f \"\$key_file\" ]] || { rm -rf \"\$cfg_dir\"; exit 92; }
+        key_perms=\$(stat -f '%Lp' \"\$key_file\" 2>/dev/null || stat -c '%a' \"\$key_file\" 2>/dev/null)
+        smart_execute_command model custom-model >/dev/null 2>&1 || { rm -rf \"\$cfg_dir\"; exit 93; }
+        [[ \"\$OPENAI_MODEL\" == 'custom-model' ]] || { rm -rf \"\$cfg_dir\"; exit 94; }
+        smart_execute_command model ollama >/dev/null 2>&1 || { rm -rf \"\$cfg_dir\"; exit 95; }
+        [[ \"\$LLM_PROVIDER\" == 'ollama' ]] || { rm -rf \"\$cfg_dir\"; exit 96; }
+        smart_execute_command model openai gpt-4o-mini default >/dev/null 2>&1 || { rm -rf \"\$cfg_dir\"; exit 97; }
+        rm -rf \"\$cfg_dir\"
+        [[ \"\$key_perms\" == '600' && \"\$LLM_PROVIDER\" == 'openai' && \"\$OPENAI_MODEL\" == 'gpt-4o-mini' && -z \"\$OPENAI_BASE_URL\" ]] && echo 'ok' || echo 'fail'
+    )" "ok"
+
+    test_assert "model list parses mocked Ollama /api/tags and OpenAI /v1/models" "(
+        curl() {
+            local url=\"\${@: -1}\"
+            if [[ \"\$url\" == */api/tags ]]; then
+                print -r -- '{\"models\":[{\"name\":\"qwen35-ajan-aiterm:latest\"},{\"name\":\"gemma3:1b-it-qat\"}]}'
+            elif [[ \"\$url\" == */v1/models ]]; then
+                print -r -- '{\"data\":[{\"id\":\"qwen4-35b-a3b-q4km\"}]}'
+            fi
+        }
+        LLM_URL='http://localhost:11434/api/chat'
+        o_list=\$(smart_execute_command model list ollama) || exit 91
+        l_list=\$(smart_execute_command model list http://192.168.1.107:8080/v1) || exit 92
+        [[ \"\$o_list\" == *'qwen35-ajan-aiterm:latest'* && \"\$o_list\" == *'gemma3:1b-it-qat'* && \"\$l_list\" == *'qwen4-35b-a3b-q4km'* ]] && echo 'ok' || echo 'fail'
+    )" "ok"
+
+    test_assert "_smart_config_set_kv rejects newlines and safely round-trips quotes and dollar signs" "(
+        cfg_dir=\"\$(mktemp -d)\"
+        SMART_EXECUTE_CONFIG_DIR=\"\$cfg_dir\"
+        if _smart_config_set_kv OPENAI_MODEL \$'bad\nline' 2>/dev/null; then
+            rm -rf \"\$cfg_dir\"
+            echo 'accepted_newline'
+            exit 0
+        fi
+        expected='m\"\$TEST\`v\\\\x'
+        _smart_config_set_kv OPENAI_MODEL \"\$expected\" || { rm -rf \"\$cfg_dir\"; exit 91; }
+        unset OPENAI_MODEL
+        source \"\$cfg_dir/.smart_execute_security.conf\" || { rm -rf \"\$cfg_dir\"; exit 92; }
+        rm -rf \"\$cfg_dir\"
+        [[ \"\$OPENAI_MODEL\" == \"\$expected\" ]] && echo 'ok' || echo \"mismatch:\$OPENAI_MODEL\"
+    )" "ok"
+
+    test_assert "aiterm help, howto, topic filtering and invalid topic exit code" "(
+        cfg_dir=\"\$(mktemp -d)\"
+        h_out=\$(SMART_EXECUTE_CONFIG_DIR=\"\$cfg_dir\" zsh src/core/aiterm help) || { rm -rf \"\$cfg_dir\"; exit 91; }
+        a_out=\$(SMART_EXECUTE_CONFIG_DIR=\"\$cfg_dir\" zsh src/core/aiterm howto) || { rm -rf \"\$cfg_dir\"; exit 92; }
+        m_out=\$(SMART_EXECUTE_CONFIG_DIR=\"\$cfg_dir\" zsh src/core/aiterm howto model) || { rm -rf \"\$cfg_dir\"; exit 93; }
+        hm_out=\$(SMART_EXECUTE_CONFIG_DIR=\"\$cfg_dir\" zsh src/core/aiterm help model) || { rm -rf \"\$cfg_dir\"; exit 94; }
+        SMART_EXECUTE_CONFIG_DIR=\"\$cfg_dir\" zsh src/core/aiterm howto nonexistent >/dev/null 2>&1
+        bad_rc=\$?
+        rm -rf \"\$cfg_dir\"
+        [[ \"\$h_out\" == *'model'* && \"\$h_out\" == *'howto'* && \"\$a_out\" == *'[shell]'* && \"\$a_out\" == *'[model]'* && \"\$a_out\" == *'[debug]'* && \"\$m_out\" == *'[model]'* && \"\$m_out\" != *'[security]'* && \"\$hm_out\" == *'Kullanım: aiterm model'* && \$bad_rc -eq 1 ]] && echo 'ok' || echo \"fail:bad=\$bad_rc\"
+    )" "ok"
+
+    test_assert "_estimate_call_cost returns zero for custom LAN OPENAI_BASE_URL and non-zero for official OpenAI" "(
+        unset LLM_INPUT_COST_PER_1M LLM_OUTPUT_COST_PER_1M
+        lan_cost=\$(OPENAI_BASE_URL='http://192.168.1.107:8080/v1' _estimate_call_cost openai qwen4-35b-a3b-q4km 1000 500)
+        api_cost=\$(OPENAI_BASE_URL='https://api.openai.com/v1' _estimate_call_cost openai gpt-4o-mini 1000 500)
+        def_cost=\$(OPENAI_BASE_URL='' _estimate_call_cost openai gpt-4o-mini 1000 500)
+        [[ \"\$lan_cost\" == '0.000000' && \"\$api_cost\" != '0.000000' && \"\$def_cost\" != '0.000000' ]] && echo 'ok' || echo \"fail:\$lan_cost:\$api_cost:\$def_cost\"
+    )" "ok"
+
     echo ""
     
     # Sonuçları göster

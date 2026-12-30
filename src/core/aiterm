@@ -25,36 +25,59 @@ _aiterm_exec() {
 }
 
 _aiterm_usage() {
-    echo "AiTerm - AI Agent Terminal Wrapper & Helper v2.0"
-    echo "Usage: aiterm <command> [options] [args]"
-    echo ""
-    echo "Commands:"
-    echo "  run [options] \"<command>\"  - Run a shell command and optimize output for agent context"
-    echo "  ask \"<prompt>\"           - Ask the LLM to suggest a terminal command"
-    echo "  explain \"<command>\"       - Ask the LLM to explain a command"
-    echo "  setup                    - Run the configuration wizard"
-    echo "  status                   - Show current status and config"
-    echo "  logs                     - Show recent activity logs"
-    echo "  audit                    - Show audit logs"
-    echo "  budget                   - Show session budget & format-error status"
-    echo "  budget-reset             - Reset session budget & format-error counters"
-    echo "  trace                    - Show recent JSONL trace entries"
-    echo "  cache-stats              - Show cache statistics"
-    echo "  cache-prune              - Remove expired cache entries"
-    echo "  cache-invalidate \"<q>\"   - Invalidate a single cached query"
-    echo "  cache-clear              - Clear cache entries"
-    echo "  blacklist-refresh        - Refresh blacklist from the shipped template"
-    echo ""
-    echo "Options for 'run':"
-    echo "  -l, --max-lines <n>     - Maximum lines to output (default: AITERM_MAX_LINES)"
-    echo "  -b, --max-bytes <n>     - Maximum bytes to output (default: AITERM_MAX_BYTES)"
-    echo "  -f, --format <fmt>      - Output format: raw, markdown, json (default: markdown)"
-    echo "  -s, --summary           - Request an LLM summary of the command execution"
-    echo "  -n, --no-strip          - Do not strip ANSI colors/cursor movements"
-    echo ""
-    echo "Example:"
-    echo "  aiterm run \"npm install\""
-    echo "  aiterm ask \"find all package.json files\""
+    cat <<'EOF'
+AiTerm - AI Agent Terminal Wrapper & Helper v2.0
+Kullanım: aiterm <komut> [seçenekler] [argümanlar]
+
+Komut & Açıklama:
+  ask "<istek>"                    Doğal dilden terminal komutu öner
+  explain "<komut>"                Bir komutun ne yaptığını açıkla
+
+Model Yönetimi:
+  model                            Aktif ve kayıtlı modelleri göster
+  model list [sağlayıcı|url]       Sunucudaki modelleri listele (Ollama / OpenAI-uyumlu)
+  model <sağlayıcı>                Sağlayıcıya geç (ollama|openai|azure|anthropic|gemini)
+  model <model>                    Aktif sağlayıcının modelini değiştir
+  model <sağlayıcı> <model> [url]  Sağlayıcı, model ve özel URL kaydet
+
+Çıktı Optimizasyonu:
+  run [seçenekler] "<komut>"       Komutu çalıştır, çıktıyı ANSI temizleyip kırp
+  run -- <komut> <arg...>          eval kullanmadan doğrudan çalıştır
+    -l, --max-lines <n>            Azami satır (varsayılan: AITERM_MAX_LINES)
+    -b, --max-bytes <n>            Azami bayt (varsayılan: AITERM_MAX_BYTES)
+    -f, --format <fmt>             Çıktı biçimi: raw, markdown, json (varsayılan: markdown)
+    -s, --summary                  Çıktıyı LLM ile özetle
+    -n, --no-strip                 ANSI renk/imleç kodlarını koru
+
+Durum, Bütçe, İz & Önbellek:
+  setup                            Kurulum sihirbazını çalıştır
+  status                           Sağlayıcı, model, uç nokta ve bütçe özeti
+  budget                           Oturum bütçesi ve biçim-hatası sayacı
+  budget-reset                     Bütçe / biçim-hatası kilidini sıfırla
+  trace                            Son JSONL iz kayıtlarını göster
+  logs / audit                     Etkinlik / güvenlik denetim kayıtları
+  cache-stats / cache-prune        Önbellek istatistikleri / süresi dolmuşları temizle
+  cache-invalidate "<sorgu>"       Tek bir önbellek girdisini sil
+  cache-clear                      Tüm önbelleği temizle
+  blacklist-refresh                Kara listeyi şablondan yedekli tazele
+
+Rehber:
+  help [konu]                      Bu yardım veya konu yardımı (model, shell, cli, debug, security)
+  howto [konu]                     Pratik kullanım rehberi (shell|model|cli|debug|security|all)
+
+İnteraktif Kabuk Kısayolları (zsh):
+  @<istek>                         Komut öner (onaylı)
+  @?<komut>                        Komutu açıkla
+  @@<soru>                         Serbest sohbet
+  /<komut>                         LLM olmadan doğrudan çalıştır
+
+Hızlı Örnekler:
+  aiterm ask "masaüstündeki pdf dosyalarını bul"
+  aiterm model ollama qwen35-ajan-aiterm
+  aiterm model openai qwen4-35b-a3b-q4km http://192.168.1.107:8080/v1
+  aiterm howto model
+  aiterm run -f json "npm test"
+EOF
 }
 
 _aiterm_clean_file() {
@@ -359,6 +382,14 @@ case "$subcommand" in
         _call_llm "$cmd" "explanation"
         exit $?
         ;;
+    "model")
+        smart_execute_command model "$@"
+        exit $?
+        ;;
+    "howto")
+        smart_execute_command howto "$@"
+        exit $?
+        ;;
     "setup"|"status"|"logs"|"audit"|"budget"|"budget-reset"|"trace"|"cache-stats"|"cache-prune"|"cache-clear"|"blacklist-refresh")
         smart_execute_command "$subcommand"
         ;;
@@ -366,7 +397,22 @@ case "$subcommand" in
         smart_execute_command "$subcommand" "$@"
         ;;
     "help"|"-h"|"--help")
-        _aiterm_usage
+        case "${1:-}" in
+            "")
+                _aiterm_usage
+                ;;
+            "model"|"models")
+                smart_execute_command model help
+                exit $?
+                ;;
+            shell|kabuk|shortcuts|provider|cli|run|agent|debug|budget|cache|trace|security|guvenlik|setup|all)
+                smart_execute_command howto "$1"
+                exit $?
+                ;;
+            *)
+                _aiterm_usage
+                ;;
+        esac
         ;;
     *)
         # Default behavior: if first argument is not a subcommand, check if it's non-empty

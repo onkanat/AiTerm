@@ -598,6 +598,12 @@ _estimate_call_cost() {
     local in_rate="${LLM_INPUT_COST_PER_1M:-}"
     local out_rate="${LLM_OUTPUT_COST_PER_1M:-}"
 
+    # Özel LAN/yerel OpenAI-uyumlu uçlar (api.openai.com dışı) varsayılan olarak ücretsiz sayılır
+    if [[ "$provider" == "openai" && -z "$in_rate" && -z "$out_rate" && -n "${OPENAI_BASE_URL:-}" && "${OPENAI_BASE_URL}" != *api.openai.com* ]]; then
+        echo "0.000000"
+        return 0
+    fi
+
     if [[ -z "$in_rate" || -z "$out_rate" ]]; then
         case "$provider" in
             "openai"|"azure")

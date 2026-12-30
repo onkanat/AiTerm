@@ -212,8 +212,10 @@ aiterm <subcommand> [options] [arguments]
    - **`aiterm run -- <komut> <arg...>`**: Argümanlar olduğu gibi (eval'siz) çalıştırılır; tırnak/boşluk içeren argümanlar için bunu kullanın.
 3. **`aiterm ask "<prompt>"`** (veya `aiterm "<prompt>"`): Doğal dil ile komut önerisi ister.
 4. **`aiterm explain "<command>"`**: Belirtilen komutun ne işe yaradığını açıklar.
-5. **`aiterm status` / `setup` / `logs` / `audit` / `budget` / `budget-reset` / `trace` / `cache-*`**: Yapılandırma, bütçe, iz ve önbellek yönetimi araçları.
-   - `status`, `setup`, `logs`, `audit`, `budget`, `budget-reset`, `trace`, `cache-stats`, `cache-prune`, `cache-invalidate`, `cache-clear`, `ask`, `explain` TTY olmayan ortamlarda (ajan, CI, pipe) da çalışır.
+5. **`aiterm model [show|list|<model>|<sağlayıcı> [<model> [url]]]`**: Aktif LLM sağlayıcısını, model adını ve isteğe bağlı uç nokta URL'sini tek komutla görüntüler/değiştirir (`smart-execute model` ile aynı).
+6. **`aiterm howto [shell|model|cli|debug|security]`** ve **`aiterm help [konu]`**: Gruplanmış yardım ve pratik kullanım rehberini çevrimdışı gösterir.
+7. **`aiterm status` / `setup` / `logs` / `audit` / `budget` / `budget-reset` / `trace` / `cache-*`**: Yapılandırma, bütçe, iz ve önbellek yönetimi araçları.
+   - `status`, `model`, `howto`, `help`, `setup`, `logs`, `audit`, `budget`, `budget-reset`, `trace`, `cache-stats`, `cache-prune`, `cache-invalidate`, `cache-clear`, `ask`, `explain` TTY olmayan ortamlarda (ajan, CI, pipe) da çalışır.
    - İnteraktif Zsh onayında `[E]` Çalıştır, `[D]` Düzenle, `[A]` Açıkla (çalıştırmadan önce komutu LLM'e açıklatıp onaya döner) ve risk rozeti (`Düşük`/`Orta`/`Yüksek`) sunulur; tüm çıktılar `NO_COLOR` çevre değişkenine ve non-TTY spinner korumasına uyar.
 
 #### Akıllı Çıktı Kırpma (Context Saving):
