@@ -861,6 +861,14 @@ FAKEEOF
         fi
     )" "ok"
 
+    test_assert "_strip_terminal_controls and _sanitize_output preserve Turkish UTF-8 characters" "(
+        raw=\$'Örnekler: \x1b[32mbaşlangıç\x1b[0m, bitiş, içeriğini — çalışır (İÇİ, ÜĞŞÇÖ)\xc2\x9b31m\r'
+        expected='Örnekler: başlangıç, bitiş, içeriğini — çalışır (İÇİ, ÜĞŞÇÖ)'
+        got1=\$(_strip_terminal_controls \"\$raw\")
+        got2=\$(_sanitize_output \"\$raw\" 'chat')
+        [[ \"\$got1\" == \"\$expected\" && \"\$got2\" == \"\$expected\" ]] && echo 'ok' || echo \"fail:[\$got1][\$got2]\"
+    )" "ok"
+
     echo ""
     
     # Sonuçları göster

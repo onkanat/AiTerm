@@ -82,15 +82,18 @@ _assess_risk() {
     print -r -- "$risk_score"
 }
 
-# Kontrol karakterlerini ve ANSI CSI/OSC kaçış dizilerini temizler (terminal spoofing önleme)
+# Kontrol karakterlerini ve ANSI CSI/OSC kaçış dizilerini temizler (UTF-8 güvenli, terminal spoofing önleme)
 _strip_terminal_controls() {
     local s="$1"
-    print -rn -- "$s" | perl -0777 -pe '
+    print -rn -- "$s" | perl -MEncode -0777 -ne '
         s/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)//g;
         s/\x1b\[[0-9;?]*[ -\/]*[@-~]//g;
         s/\x1b[P_X^].*?\x1b\\//gs;
         s/\x1b[@-Z\\-_]//g;
+        $_ = Encode::decode("UTF-8", $_);
+        s/\x9b[0-9;?]*[ -\/]*[@-~]//g;
         s/[\x00-\x08\x0b-\x1f\x7f\x80-\x9f]//g;
+        print Encode::encode("UTF-8", $_);
     ' 2>/dev/null
 }
 

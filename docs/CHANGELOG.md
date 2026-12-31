@@ -1,5 +1,15 @@
 # Changelog - Smart Execute v2.0
 
+## v2.0.14 - UTF-8 Türkçe Karakter Koruma Düzeltmesi (`_strip_terminal_controls`) (2026-12-31)
+
+### 🔧 Düzeltmeler
+* **UTF-8 Türkçe karakter bozulması (`src/modules/security.zsh`):** `_strip_terminal_controls()` bayt modunda çalışırken `\x80-\x9f` aralığındaki UTF-8 devam baytlarını (`Ö`, `ş`, `ğ`, `ı`, `—`) siliyordu. Perl `Encode::decode("UTF-8")` / `Encode::encode("UTF-8")` karakter moduna ve `\x9b` C1 CSI desenine geçirildi; tüm Türkçe/UTF-8 karakterler korunurken C0/C1 ve ANSI kaçışları temizlenir.
+
+### 🧪 Testler
+* `scripts/test.sh basic` test paketi 92'den **93/93 PASS** seviyesine çıkarıldı (varsayılan ve `LC_ALL=tr_TR.UTF-8`).
+
+---
+
 ## v2.0.13 - Üretime Hazırlık (Production-Ready) Güvenlik Sertleştirmesi (2026-12-30)
 
 ### 🔒 Kritik & Yüksek Güvenlik Düzeltmeleri
